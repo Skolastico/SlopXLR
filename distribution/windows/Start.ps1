@@ -24,7 +24,13 @@ function Initialize-UserData {
     Get-ChildItem -LiteralPath $sourcePath -Force | Copy-Item -Destination $destination -Recurse -Force
    }
    $settings | Add-Member -NotePropertyName $entry.Key -NotePropertyValue $destination -Force
-  }else{$settings[$entry.Key]=$destination}
+  }else{
+   $settings[$entry.Key]=$destination
+   if($entry.Value -in @('profiles','mic-profiles','presets','icons')){
+    $extract=Start-Process -FilePath (Join-Path $PSScriptRoot 'goxlr-defaults.exe') -ArgumentList @($entry.Value,('"'+$destination+'"')) -Wait -PassThru -WindowStyle Hidden
+    if($extract.ExitCode -ne 0){throw ('Could not initialize library: '+$entry.Value)}
+   }
+  }
  }
  if($Source){Copy-Item -LiteralPath $Source -Destination (Join-Path $Root 'config\imported-settings-backup.json')}
  $settings | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath ($target+'.tmp') -Encoding utf8

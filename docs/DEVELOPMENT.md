@@ -38,9 +38,10 @@ Each crate retains inherited internal names and versions. The distribution versi
 
 ~~~~powershell
 node --test tests/*.test.mjs
-cargo test --locked -p goxlr-daemon
+cargo test --locked -p goxlr-daemon -p goxlr-profile-loader
 cargo test --locked -p goxlr-ipc --test redesign_contract
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File distribution/windows/Update.ps1 -Mode SelfTest
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/startup-libraries.test.ps1 -DefaultsBinary target/release/goxlr-defaults.exe
 ~~~~
 
 If a restricted environment blocks Node child-process test isolation, Node 22 supports --experimental-test-isolation=none. Use the flag supported by your installed Node version. Normal terminals can use the default test command above.

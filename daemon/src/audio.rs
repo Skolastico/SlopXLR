@@ -31,6 +31,7 @@ pub struct AudioHandler {
     process_task: Option<ProcessTask>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioFile {
     pub(crate) file: PathBuf,
     pub(crate) name: String,
@@ -65,6 +66,7 @@ struct AudioRecordingState {
 #[derive(Debug)]
 struct StateManager {
     pub(crate) stream_type: StreamType,
+    playback_parameters: Option<(AudioFile, bool)>,
     pub(crate) recording: Option<AudioRecordingState>,
     pub(crate) playback: Option<AudioPlaybackState>,
 }
@@ -302,6 +304,16 @@ impl AudioHandler {
         false
     }
 
+    pub fn can_restart(&self, bank: SampleBank, button: SampleButtons, audio: &AudioFile, loop_track: bool) -> bool {
+        self.active_streams[bank][button].as_ref().is_some_and(|stream| {
+            stream.playback.as_ref().is_some_and(|playback| {
+                !playback.is_finished() && !playback.state.stopping.load(Ordering::Relaxed)
+            }) && stream.playback_parameters.as_ref().is_some_and(|(current, looping)| {
+                current == audio && *looping == loop_track
+            })
+        })
+    }
+
     pub fn get_playing_file(&self, bank: SampleBank, button: SampleButtons) -> Option<PathBuf> {
         if let Some(stream) = &self.active_streams[bank][button]
             && let Some(manager) = &stream.playback
@@ -387,6 +399,7 @@ impl AudioHandler {
 
             self.active_streams[bank][button] = Some(StateManager {
                 stream_type: StreamType::Playback,
+                playback_parameters: Some((audio, loop_track)),
                 recording: None,
                 playback: Some(AudioPlaybackState {
                     handle: Some(handler),
@@ -438,26 +451,19 @@ impl AudioHandler {
             }
 
             if let Some(playback_state) = &mut player.playback {
-                if playback_state.state.stopping.load(Ordering::Relaxed) {
+                if force || playback_state.state.stopping.load(Ordering::Relaxed) {
                     // We should be stopping already, force the shutdown.
                     debug!("Forcing Stop of Audio on {} {}..", bank, button);
                     playback_state
                         .state
                         .force_stop
                         .store(true, Ordering::Relaxed);
+                    playback_state.state.stopping.store(true, Ordering::Relaxed);
 
                     // We'll wait for this thread to complete before proceeding..
                     playback_state.wait();
                     self.active_streams[bank][button] = None;
                     return Ok(());
-                }
-
-                // TODO: Tidy this!
-                if force {
-                    playback_state
-                        .state
-                        .force_stop
-                        .store(true, Ordering::Relaxed);
                 }
 
                 // We're not currently in a stopping state, trigger it.
@@ -503,6 +509,7 @@ impl AudioHandler {
 
             self.active_streams[bank][button] = Some(StateManager {
                 stream_type: StreamType::Recording,
+                playback_parameters: None,
                 recording: Some(AudioRecordingState {
                     file: path,
                     handle: Some(handler),
@@ -672,6 +679,54 @@ pub struct CalculationResult {
 #[cfg(test)]
 mod mini_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restart_requires_identical_parameters_and_force_stop_waits_for_the_old_player() {
+        let audio = AudioFile { file: "clip.wav".into(), name: "clip.wav".into(), gain: Some(1.0),
+            start_pct: Some(0.0), stop_pct: Some(10.0), fade_on_stop: Some(20) };
+        let state = PlayerState {
+            playing_file: audio.file.clone(), stopping: Arc::new(AtomicBool::new(false)),
+            force_stop: Arc::new(AtomicBool::new(false)), restart_track: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            error: Arc::new(std::sync::Mutex::new(None)), calculated_gain: Arc::new(AtomicF64::new(1.0)),
+        };
+        let stopping = state.stopping.clone();
+        let force_stop = state.force_stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !(stopping.load(Ordering::Relaxed) && force_stop.load(Ordering::Relaxed)) {
+                assert!(Instant::now() < deadline, "Playback was not stopped");
+                thread::sleep(Duration::from_millis(1));
+            }
+            worker_finished.store(true, Ordering::SeqCst);
+        });
+        let mut handler = AudioHandler { output_device: None, mini: true, buffered_input: None,
+            last_device_check: None, active_streams: EnumMap::default(), process_task: None };
+        handler.active_streams[SampleBank::A][SampleButtons::TopLeft] = Some(StateManager {
+            stream_type: StreamType::Playback, playback_parameters: Some((audio.clone(), false)),
+            recording: None, playback: Some(AudioPlaybackState { handle: Some(handle), state }),
+        });
+        assert!(handler.can_restart(SampleBank::A, SampleButtons::TopLeft, &audio, false));
+        assert!(!handler.can_restart(SampleBank::A, SampleButtons::TopLeft, &audio, true));
+        for changed in [
+            AudioFile { start_pct: Some(80.0), stop_pct: Some(90.0), ..audio.clone() },
+            AudioFile { gain: Some(0.5), ..audio.clone() },
+            AudioFile { fade_on_stop: Some(100), ..audio.clone() },
+            AudioFile { file: "other.wav".into(), ..audio.clone() },
+        ] {
+            assert!(!handler.can_restart(SampleBank::A, SampleButtons::TopLeft, &changed, false));
+        }
+        handler.restart_for_button(SampleBank::A, SampleButtons::TopLeft).await.unwrap();
+        assert!(handler.active_streams[SampleBank::A][SampleButtons::TopLeft].as_ref().unwrap()
+            .playback.as_ref().unwrap().state.restart_track.load(Ordering::Relaxed));
+        handler.stop_playback(SampleBank::A, SampleButtons::TopLeft, true).await.unwrap();
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(!handler.can_restart(SampleBank::A, SampleButtons::TopLeft, &audio, false));
+        assert!(handler.get_playing_file(SampleBank::A, SampleButtons::TopLeft).is_none());
+    }
+
     #[test]
     fn mini_sampler_uses_system_and_never_initializes_a_recorder() {
         let mut handler = AudioHandler::new_mini();

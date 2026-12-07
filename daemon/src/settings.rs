@@ -9,7 +9,7 @@ use directories::ProjectDirs;
 use goxlr_ipc::{FirmwareSource, GoXLRCommand, LogLevel};
 use goxlr_types::VodMode;
 use goxlr_types::VodMode::Routable;
-use log::{debug, error, info, warn};
+use log::{debug, error, info};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -24,6 +24,7 @@ pub struct SettingsHandle {
     path: PathBuf,
     data_dir: PathBuf,
     settings: Arc<RwLock<Settings>>,
+    saved_settings: Arc<RwLock<Settings>>,
     button_runtime: Arc<RwLock<HashMap<String, LayerRuntime>>>,
     action_reports: Arc<RwLock<HashMap<String, ActionReport>>>,
     control_updates: watch::Sender<()>,
@@ -169,6 +170,7 @@ impl SettingsHandle {
         let handle = SettingsHandle {
             path,
             data_dir: data_dir.to_path_buf(),
+            saved_settings: Arc::new(RwLock::new(settings.clone())),
             settings: Arc::new(RwLock::new(settings)),
             button_runtime: Arc::new(RwLock::new(HashMap::new())),
             action_reports: Arc::new(RwLock::new(HashMap::new())),
@@ -176,19 +178,23 @@ impl SettingsHandle {
             application_runtime: Arc::new(RwLock::new(HashMap::new())),
             application_routes: Arc::new(RwLock::new(HashMap::new())),
         };
-        handle.save().await;
+        handle.save().await?;
         Ok(handle)
     }
 
-    pub async fn save(&self) {
-        let settings = self.settings.write().await;
+    pub async fn save(&self) -> Result<()> {
+        let mut settings = self.settings.write().await;
         if let Err(e) = settings.write(&self.path) {
             error!(
                 "Couldn't save settings to {}: {}",
                 self.path.to_string_lossy(),
                 e
             );
+            *settings = self.saved_settings.read().await.clone();
+            return Err(e).context(format!("Couldn't save settings to {}", self.path.display()));
         }
+        *self.saved_settings.write().await = settings.clone();
+        Ok(())
     }
 
     pub async fn get_button_layer(&self, serial: &str) -> ButtonLayer {
@@ -246,6 +252,7 @@ impl SettingsHandle {
             }
             return Err(error);
         }
+        *self.saved_settings.write().await = settings.clone();
         Ok(())
     }
 
@@ -281,6 +288,7 @@ impl SettingsHandle {
             }
             return Err(error);
         }
+        *self.saved_settings.write().await = settings.clone();
         Ok(())
     }
 
@@ -850,7 +858,7 @@ impl SettingsHandle {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     button_layers: HashMap<String, ButtonLayer>,
@@ -932,12 +940,6 @@ impl Settings {
         drop(temp_file);
 
         debug!("Save Complete and synced, renaming to {:?}", path);
-        if path.exists() {
-            debug!("Target exists, removing..");
-            fs::remove_file(path).unwrap_or_else(|e| {
-                warn!("Error Removing File: {}", e);
-            });
-        }
         debug!("Renaming {:?} to {:?}", tmp_file_name, path);
         fs::rename(tmp_file_name, path)?;
 
@@ -946,7 +948,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct DeviceSettings {
     profile: String,
@@ -1006,6 +1008,63 @@ impl Default for DeviceSettings {
 mod button_layer_tests {
     use super::*;
     use crate::button_actions::ButtonAction;
+
+    #[tokio::test]
+    async fn save_failure_is_reported_and_restores_the_last_committed_settings() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("slopxlr-save-test-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        let path = root.join("settings.json");
+        let handle = SettingsHandle::load(path.clone()).await?;
+        handle.set_log_level(LogLevel::Info).await;
+        handle.save().await?;
+        let mut layer = ButtonLayer::default();
+        layer.enabled = true;
+        handle.set_button_layer("TEST".into(), layer).await?;
+        let executable = root.join("player.exe");
+        std::fs::write(&executable, b"test fixture, never executed")?;
+        let bindings = vec![ApplicationBinding { name: "Player".into(), executable: executable.to_string_lossy().into_owned(),
+            channel: goxlr_types::ChannelName::Music, slot: Some(0), reset_volume: 50, colour: "#009dff".into() }];
+        handle.set_application_bindings("TEST".into(), bindings.clone()).await?;
+        let original = std::fs::read(&path)?;
+        std::fs::create_dir(path.with_extension("tmp"))?;
+        assert!(SettingsHandle::load(path.clone()).await.is_err());
+        handle.set_log_level(LogLevel::Trace).await;
+        assert!(handle.save().await.is_err());
+        assert_eq!(handle.get_log_level().await, LogLevel::Info);
+        assert!(handle.get_button_layer("TEST").await.enabled);
+        assert_eq!(handle.get_application_bindings("TEST").await, bindings);
+        assert_eq!(std::fs::read(&path)?, original);
+        std::fs::remove_dir(path.with_extension("tmp"))?;
+        handle.set_log_level(LogLevel::Trace).await;
+        handle.save().await?;
+        assert_eq!(SettingsHandle::load(path).await?.get_log_level().await, LogLevel::Trace);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_replacement_keeps_the_existing_settings_file() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("slopxlr-save-lock-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        let path = root.join("settings.json");
+        let handle = SettingsHandle::load(path.clone()).await?;
+        let original = std::fs::read(&path)?;
+        let previous_level = handle.get_log_level().await;
+        // FILE_SHARE_READ denies replacement while allowing the original bytes to be inspected.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path)?;
+        handle.set_log_level(LogLevel::Trace).await;
+        assert!(handle.save().await.is_err());
+        assert_eq!(std::fs::read(&path)?, original);
+        assert_eq!(handle.get_log_level().await, previous_level);
+        drop(lock);
+        handle.set_log_level(LogLevel::Trace).await;
+        handle.save().await?;
+        assert_eq!(SettingsHandle::load(path).await?.get_log_level().await, LogLevel::Trace);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn old_settings_load_and_actions_survive_restart_without_losing_device_settings()

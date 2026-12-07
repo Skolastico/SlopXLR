@@ -338,19 +338,21 @@ impl SampleStack {
     }
 
     pub fn get_next_random_track(&mut self) -> Option<&Track> {
+        if self.tracks.is_empty() {
+            return None;
+        }
         // Windows sucks at clock precision.. BACK TO ACTUAL RANDOM
         Some(&self.tracks[fastrand::usize(0..self.tracks.len())])
     }
 
     pub fn get_next_sequential_track(&mut self) -> Option<&Track> {
-        let track = &self.tracks[self.transient_seq_position];
-        self.transient_seq_position += 1;
-
-        if self.transient_seq_position >= self.tracks.len() {
+        if self.tracks.is_empty() {
             self.transient_seq_position = 0;
+            return None;
         }
-
-        Some(track)
+        let index = self.transient_seq_position % self.tracks.len();
+        self.transient_seq_position = (index + 1) % self.tracks.len();
+        self.tracks.get(index)
     }
 
     pub fn set_playback_mode(&mut self, playback_mode: Option<PlaybackMode>) {
@@ -376,10 +378,15 @@ impl SampleStack {
         }
 
         self.tracks.remove(track);
+        if track < self.transient_seq_position {
+            self.transient_seq_position -= 1;
+        }
+        self.transient_seq_position %= self.tracks.len().max(1);
         Ok(())
     }
     pub fn clear_tracks(&mut self) {
         self.tracks.clear();
+        self.transient_seq_position = 0;
     }
 }
 
@@ -480,4 +487,40 @@ pub enum SampleBank {
     B,
     #[strum(props(contextTitle = "sampleStackC"))]
     C,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_stacks_return_none_in_both_play_orders() {
+        let mut stack = SampleStack::new();
+        assert!(stack.get_next_track().is_none());
+        stack.set_play_order(Some(Random));
+        assert!(stack.get_next_track().is_none());
+        assert!(stack.get_next_sequential_track().is_none());
+        assert!(stack.get_next_random_track().is_none());
+    }
+
+    #[test]
+    fn editing_a_stack_preserves_a_valid_next_track() {
+        let mut stack = SampleStack::new();
+        for name in ["one", "two", "three"] {
+            stack.add_track(Track::new(name.into(), 0.0, 100.0, 1.0));
+        }
+        assert_eq!(stack.get_next_track().unwrap().track, "one");
+        assert_eq!(stack.get_next_track().unwrap().track, "two");
+        stack.remove_track_by_index(0).unwrap();
+        assert_eq!(stack.get_next_track().unwrap().track, "three");
+        assert_eq!(stack.get_next_track().unwrap().track, "two");
+        stack.clear_tracks();
+        assert!(stack.get_next_track().is_none());
+        for name in ["new-one", "new-two"] {
+            stack.add_track(Track::new(name.into(), 0.0, 100.0, 1.0));
+        }
+        assert_eq!(stack.get_next_track().unwrap().track, "new-one");
+        stack.get_tracks_mut().clear();
+        assert!(stack.get_next_track().is_none());
+    }
 }

@@ -3,6 +3,43 @@ use goxlr_usb::commands::Command;
 use goxlr_usb::device::base::{AttachGoXLR, ExecutableGoXLR, GoXLRCommands, GoXLRDevice, UsbData};
 use std::sync::{Arc, Mutex};
 
+#[test]
+fn profile_file_operations_cannot_escape_the_library() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("goxlr-profile-names-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let library = root.join("library");
+    std::fs::create_dir_all(&library)?;
+    let mut profile = ProfileAdapter::default();
+    let mut mic = MicProfileAdapter::default();
+    profile.save_as("Outside".into(), &root, false)?;
+    mic.save_as("Outside".into(), &root, false)?;
+    for name in ["../Outside".to_owned(), "..\\Outside".to_owned(), root.join("Outside").to_string_lossy().into_owned(), "C:Outside".into(), ".".into(), "..".into(), "".into(), "bad/name".into()] {
+        assert!(ProfileAdapter::from_named(name.clone(), &library).is_err());
+        assert!(MicProfileAdapter::from_named(name.clone(), &library).is_err());
+        assert!(ProfileAdapter::can_create_new_file(name.clone(), &library).is_err());
+        assert!(MicProfileAdapter::can_create_new_file(name.clone(), &library).is_err());
+        assert!(profile.save_as(name.clone(), &library, true).is_err());
+        assert!(mic.save_as(name.clone(), &library, true).is_err());
+        assert!(profile.delete_profile(name.clone(), &library).is_err());
+        assert!(mic.delete_profile(name.clone(), &library).is_err());
+        assert!(profile.write_preset(name.clone(), &library).is_err());
+        assert!(profile.load_preset(name, vec![&library]).is_err());
+        assert_eq!(profile.name(), "Outside");
+        assert_eq!(mic.name(), "Outside");
+    }
+    assert!(root.join("Outside.goxlr").is_file());
+    assert!(root.join("Outside.goxlrMicProfile").is_file());
+    profile.save_as("Voz — João 1.2".into(), &library, false)?;
+    mic.save_as("Microfone 1.2".into(), &library, false)?;
+    ProfileAdapter::from_named("Voz — João 1.2".into(), &library)?;
+    MicProfileAdapter::from_named("Microfone 1.2".into(), &library)?;
+    profile.delete_profile("Voz — João 1.2".into(), &library)?;
+    mic.delete_profile("Microfone 1.2".into(), &library)?;
+    assert_eq!(std::fs::read_dir(&library)?.count(), 0);
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
 #[derive(Default)]
 struct SimulatedUsb {
     connected: bool,
@@ -125,6 +162,17 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
     let mut mic = MicProfileAdapter::default();
     mic.save_as("PreviousMic".into(), &directory, false)?;
     mic.save_as("NextMic".into(), &directory, false)?;
+    let wav = directory.join("pending.wav");
+    let sample_bytes = vec![0_u8; 4410 * 2];
+    let mut wav_bytes = b"RIFF".to_vec();
+    wav_bytes.extend_from_slice(&(36_u32 + sample_bytes.len() as u32).to_le_bytes());
+    wav_bytes.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav_bytes.extend_from_slice(&44100_u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&88200_u32.to_le_bytes());
+    wav_bytes.extend_from_slice(b"\x02\0\x10\0data");
+    wav_bytes.extend_from_slice(&(sample_bytes.len() as u32).to_le_bytes());
+    wav_bytes.extend_from_slice(&sample_bytes);
+    std::fs::write(&wav, wav_bytes)?;
     assert!(previous.save_as("Next".into(), &directory, false).is_err());
     assert_eq!(previous.name(), "Previous");
     let mut previous_mic = MicProfileAdapter::from_named("PreviousMic".into(), &directory)?;
@@ -143,7 +191,7 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
             settings
                 .set_device_mic_profile_name("TEST", "PreviousMic")
                 .await;
-            settings.save().await;
+            settings.save().await?;
             let usb = Arc::new(Mutex::new(SimulatedUsb {
                 connected: true,
                 fail: None,
@@ -188,6 +236,35 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
             );
             assert_eq!(device.profile.name(), "Previous");
             assert_eq!(usb.lock().unwrap().music_volume, 42);
+            if !microphone && failures == 0 {
+                assert!(device.execute_button_action(ButtonAction::PlaySample { bank: SampleBank::C, button: SampleButtons::BottomRight }).await.is_err());
+                assert!(device.perform_command(GoXLRCommand::PlayNextSample(SampleBank::C, SampleButtons::BottomRight)).await.is_err());
+                let old_hold = device.hold_time;
+                let old_commands = settings.get_device_shutdown_commands("TEST").await;
+                std::fs::create_dir(path.with_extension("tmp"))?;
+                assert!(device.perform_command(GoXLRCommand::SetMuteHoldDuration(1234)).await.is_err());
+                assert_eq!(device.hold_time, old_hold);
+                assert!(device.perform_command(GoXLRCommand::SetShutdownCommands(vec![GoXLRCommand::SaveProfile()])).await.is_err());
+                assert_eq!(serde_json::to_value(settings.get_device_shutdown_commands("TEST").await)?, serde_json::to_value(old_commands)?);
+                std::fs::remove_dir(path.with_extension("tmp"))?;
+
+                device.perform_command(GoXLRCommand::AddSample(SampleBank::A, SampleButtons::TopLeft, "pending.wav".into())).await?;
+                let requests_before = usb.lock().unwrap().requests.len();
+                assert!(device.perform_command(GoXLRCommand::LoadProfile("Next".into(), true)).await.is_err());
+                assert!(device.perform_command(GoXLRCommand::NewProfile("Blocked".into())).await.is_err());
+                assert!(!directory.join("Blocked.goxlr").exists());
+                assert_eq!(device.profile.name(), "Previous");
+                assert_eq!(usb.lock().unwrap().requests.len(), requests_before);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !device.audio_handler.as_ref().unwrap().is_calculating_complete()? {
+                    assert!(Instant::now() < deadline);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                device.update_state().await?;
+                assert!(!device.audio_handler.as_ref().unwrap().is_calculating());
+                assert_eq!(device.profile.get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0)?.name, "pending.wav");
+                device.perform_command(GoXLRCommand::SaveProfile()).await?;
+            }
             {
                 let mut state = usb.lock().unwrap();
                 state.fail = Some(if microphone {
@@ -205,6 +282,11 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
             };
             let result = device.perform_command(command).await;
             let success = failures == 0;
+            if !microphone && success {
+                assert!(device.profile.get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0).is_err());
+                assert_eq!(ProfileAdapter::from_named("Previous".into(), &directory)?
+                    .get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0)?.name, "pending.wav");
+            }
             assert_eq!(
                 result.is_ok(),
                 success,

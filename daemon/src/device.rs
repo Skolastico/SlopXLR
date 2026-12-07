@@ -2256,16 +2256,12 @@ impl<'a> Device<'a> {
         };
 
         if let Some(audio_handler) = &mut self.audio_handler {
-            // Call Stop if we're playing something, and it's not a restart..
-            if let Some(sample) = audio_handler.get_playing_file(bank, button) {
-                if sample == audio.file {
-                    // We're already playing this file, seek back to the start..
-                    debug!("Restarting Audio File");
-                    audio_handler.restart_for_button(bank, button).await?;
-                    return Ok(());
-                } else {
-                    audio_handler.stop_playback(bank, button, true).await?;
-                }
+            if audio_handler.can_restart(bank, button, &audio, loop_track) {
+                audio_handler.restart_for_button(bank, button).await?;
+                return Ok(());
+            }
+            if audio_handler.get_playing_file(bank, button).is_some() {
+                audio_handler.stop_playback(bank, button, true).await?;
             }
 
             let result = audio_handler
@@ -2697,6 +2693,11 @@ impl<'a> Device<'a> {
                 "A ligação está a recuperar de um carregamento incompleto. Aguarda que o dispositivo volte a aparecer."
             );
         }
+        if matches!(command, GoXLRCommand::NewProfile(_) | GoXLRCommand::LoadProfile(..))
+            && self.audio_handler.as_ref().is_some_and(AudioHandler::is_calculating)
+        {
+            bail!("Aguarda que a preparação do áudio termine antes de mudar de perfil.");
+        }
         // Hardware/profile edits must first relinquish the temporary channels.
         // Application session commands use their separate HTTP endpoints.
         if self.application_control.hardware_faders.is_some() {
@@ -2707,19 +2708,19 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_device_shutdown_commands(self.serial(), commands)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::SetSleepCommands(commands) => {
                 self.settings
                     .set_device_sleep_commands(self.serial(), commands)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::SetWakeCommands(commands) => {
                 self.settings
                     .set_device_wake_commands(self.serial(), commands)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::SetSamplerPreBufferDuration(duration) => {
                 if duration > 30000 {
@@ -2729,7 +2730,7 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_device_sampler_pre_buffer(self.serial(), duration)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
 
                 // Reload the Audio Handler...
                 self.stop_all_samples(false, true).await?;
@@ -3517,7 +3518,7 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_device_profile_name(self.serial(), profile_name.as_str())
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::LoadProfile(profile_name, save_change) => {
                 // Grab the needed Paths..
@@ -3566,7 +3567,7 @@ impl<'a> Device<'a> {
                     self.settings
                         .set_device_profile_name(self.serial(), self.profile.name())
                         .await;
-                    self.settings.save().await;
+                    self.settings.save().await?;
                 }
             }
             GoXLRCommand::LoadProfileColours(profile_name) => {
@@ -3599,7 +3600,7 @@ impl<'a> Device<'a> {
                     .set_device_profile_name(self.serial(), profile_name.as_str())
                     .await;
 
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::DeleteProfile(name) => {
                 if self.profile.name() == name {
@@ -3640,7 +3641,7 @@ impl<'a> Device<'a> {
                     .set_device_mic_profile_name(self.serial(), mic_profile_name.as_str())
                     .await;
 
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::LoadMicProfile(name, persist) => {
                 // Grab the needed Paths..
@@ -3689,7 +3690,7 @@ impl<'a> Device<'a> {
                     self.settings
                         .set_device_mic_profile_name(self.serial(), self.mic_profile.name())
                         .await;
-                    self.settings.save().await;
+                    self.settings.save().await?;
                 }
             }
             GoXLRCommand::SaveMicProfile() => {
@@ -3707,7 +3708,7 @@ impl<'a> Device<'a> {
                     .set_device_mic_profile_name(self.serial(), &name)
                     .await;
 
-                self.settings.save().await;
+                self.settings.save().await?;
             }
             GoXLRCommand::DeleteMicProfile(profile_name) => {
                 if self.mic_profile.name() == profile_name {
@@ -3720,19 +3721,19 @@ impl<'a> Device<'a> {
             }
 
             GoXLRCommand::SetMuteHoldDuration(duration) => {
-                self.hold_time = Duration::from_millis(duration.into());
                 self.settings
                     .set_device_mute_hold_duration(self.serial(), duration)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
+                self.hold_time = Duration::from_millis(duration.into());
             }
 
             GoXLRCommand::SetVCMuteAlsoMuteCM(value) => {
-                self.vc_mute_also_mute_cm = value;
                 self.settings
                     .set_device_vc_mute_also_mute_cm(self.serial(), value)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
+                self.vc_mute_also_mute_cm = value;
 
                 // Re-run the Microphone Routing to update if needed..
                 self.apply_routing(BasicInputDevice::Microphone).await?;
@@ -3742,7 +3743,7 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_enable_monitor_with_fx(self.serial(), value)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
                 self.apply_routing(BasicInputDevice::Microphone).await?;
             }
 
@@ -3750,7 +3751,7 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_sampler_reset_on_clear(self.serial(), value)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
 
             GoXLRCommand::SetSamplerFadeDuration(value) => {
@@ -3761,7 +3762,7 @@ impl<'a> Device<'a> {
                 self.settings
                     .set_sampler_fade_duration(self.serial(), value)
                     .await;
-                self.settings.save().await;
+                self.settings.save().await?;
             }
 
             GoXLRCommand::SetLockFaders(value) => {
@@ -3772,7 +3773,7 @@ impl<'a> Device<'a> {
                         .set_device_lock_faders(self.serial(), value)
                         .await;
 
-                    self.settings.save().await;
+                    self.settings.save().await?;
 
                     if value {
                         self.lock_faders()?;
@@ -3797,13 +3798,13 @@ impl<'a> Device<'a> {
 
                 if current != value {
                     self.settings.set_device_vod_mode(serial, value).await;
+                    self.settings.save().await?;
                     self.load_submix_settings(false).await?;
 
                     // We need to reapply all routing to reconfigure as needed
                     for input in BasicInputDevice::iter() {
                         self.apply_routing(input).await?;
                     }
-                    self.settings.save().await;
                 }
             }
 

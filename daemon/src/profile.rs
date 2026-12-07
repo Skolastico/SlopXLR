@@ -49,7 +49,7 @@ use goxlr_usb::colouring::ColourTargets;
 
 use crate::audio::{AudioFile, AudioHandler};
 use crate::device::CurrentState;
-use crate::files::can_create_new_file;
+use crate::files::{can_create_new_file, library_file_path};
 
 pub const DEFAULT_PROFILE_NAME: &str = "Default";
 const DEFAULT_PROFILE: &[u8] = include_bytes!("../profiles/Default.goxlr");
@@ -62,7 +62,7 @@ pub struct ProfileAdapter {
 
 impl ProfileAdapter {
     pub fn from_named(name: String, directory: &Path) -> Result<Self> {
-        let path = directory.join(format!("{name}.goxlr"));
+        let path = library_file_path(directory, &name, "goxlr")?;
 
         if path.is_file() {
             debug!("Loading Profile From {}", path.to_string_lossy());
@@ -87,7 +87,7 @@ impl ProfileAdapter {
     }
 
     pub fn can_create_new_file(name: String, directory: &Path) -> Result<()> {
-        let path = directory.join(format!("{name}.goxlr"));
+        let path = library_file_path(directory, &name, "goxlr")?;
         can_create_new_file(path)
     }
 
@@ -102,7 +102,7 @@ impl ProfileAdapter {
 
     pub fn save(&mut self, directory: &Path, overwrite: bool) -> Result<()> {
         let name = &self.name;
-        let path = directory.join(format!("{name}.goxlr"));
+        let path = library_file_path(directory, name, "goxlr")?;
         if !overwrite && path.is_file() {
             return Err(anyhow!("Profile exists, will not overwrite"));
         }
@@ -112,13 +112,13 @@ impl ProfileAdapter {
     }
 
     pub fn write_preset(&mut self, name: String, directory: &Path) -> Result<()> {
-        let path = directory.join(format!("{name}.preset"));
+        let path = library_file_path(directory, &name, "preset")?;
         self.profile.save_preset(path)?;
         Ok(())
     }
 
     pub fn delete_profile(&mut self, name: String, directory: &Path) -> Result<()> {
-        let path = directory.join(format!("{name}.goxlr"));
+        let path = library_file_path(directory, &name, "goxlr")?;
         if path.is_file() {
             remove_file(path)?;
         }
@@ -150,7 +150,7 @@ impl ProfileAdapter {
 
         // Loop through the provided directories, and try to find the preset..
         for directory in directories {
-            let path = directory.join(format!("{name}.preset"));
+            let path = library_file_path(directory, &name, "preset")?;
 
             if path.is_file() {
                 debug!("Loading Preset From {}", path.to_string_lossy());

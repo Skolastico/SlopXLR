@@ -17,7 +17,7 @@ jobs:
         run: |
           node --test tests/*.test.mjs
           if ($LASTEXITCODE) { throw "UI tests failed" }
-          cargo test --locked -p goxlr-daemon
+          cargo test --locked -p goxlr-daemon -p goxlr-profile-loader
           if ($LASTEXITCODE) { throw "Service tests failed" }
           $version = (Get-Content distribution/release.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag and package versions differ" }

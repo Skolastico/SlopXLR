@@ -413,53 +413,55 @@ pub async fn spawn_usb_handler(
                             }
                             DaemonCommand::SetLogLevel(level) => {
                                 settings.set_log_level(level).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetFirmwareSource(source) => {
                                 settings.set_firmware_source(source).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
 
                                 // Respawn the firmware checker with the new data
-                                tokio::spawn(check_firmware_versions(
-                                    firmware_sender.clone(),
-                                    source,
-                                ));
+                                if save_result.is_ok() {
+                                    tokio::spawn(check_firmware_versions(
+                                        firmware_sender.clone(),
+                                        source,
+                                    ));
+                                }
 
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                                 change_found = true;
                             }
                             DaemonCommand::SetLocale(language) => {
                                 settings.set_selected_locale(language).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetUiLaunchOnLoad(value) => {
                                 settings.set_open_ui_on_launch(value).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
 
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetShowTrayIcon(enabled) => {
                                 settings.set_show_tray_icon(enabled).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetTTSEnabled(enabled) => {
                                 settings.set_tts_enabled(enabled).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetAllowNetworkAccess(enabled) => {
                                 settings.set_allow_network_access(enabled).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::OpenPath(path_type) => {
                                 // There's nothing we can really do if this errors..
@@ -472,30 +474,29 @@ pub async fn spawn_usb_handler(
                             }
                             DaemonCommand::ApplySampleChange => {
                                 // Change is committed, save it..
-                                settings.save().await;
+                                let save_result = settings.save().await;
 
                                 // Resend the value.
                                 files = update_files(files, PathTypes::Samples, &mut file_manager, &settings).await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::SetActivatorPath(path) => {
                                 if let Some(path) = path {
                                     settings.set_activate(Some(path.to_string_lossy().to_string())).await;
-                                    settings.save().await;
                                 } else {
                                     settings.set_activate(None).await;
-                                    settings.save().await;
                                 }
+                                let save_result = settings.save().await;
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                             DaemonCommand::HandleMacOSAggregates(value) => {
                                 settings.set_macos_handle_aggregates(value).await;
-                                settings.save().await;
+                                let save_result = settings.save().await;
 
                                 change_found = true;
-                                let _ = sender.send(Ok(()));
+                                let _ = sender.send(save_result);
                             }
                         }
                     },
@@ -976,7 +977,9 @@ async fn load_device(
     settings
         .set_device_mic_profile_name(&serial_number, device.mic_profile().name())
         .await;
-    settings.save().await;
+    if let Err(error) = settings.save().await {
+        warn!("Unable to persist device settings: {error:#}");
+    }
     info!(
         "[{}] GoXLR ready, profiles applied in {} ms since USB open attempt",
         serial_number,

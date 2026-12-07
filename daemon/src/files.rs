@@ -376,6 +376,21 @@ pub fn create_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn library_file_path(directory: &Path, name: &str, extension: &str) -> Result<PathBuf> {
+    if name.trim().is_empty()
+        || matches!(name, "." | "..")
+        || name.chars().any(|c| c.is_control() || r#"/\:<>"|?*"#.contains(c))
+    {
+        bail!("Invalid library file name: {name}");
+    }
+    let root = directory.canonicalize()?;
+    let path = root.join(format!("{name}.{extension}"));
+    if path.symlink_metadata().is_ok() && !path.canonicalize()?.starts_with(&root) {
+        bail!("Library file is outside the configured directory");
+    }
+    Ok(path)
+}
+
 pub fn can_create_new_file(path: PathBuf) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.exists()

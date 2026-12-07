@@ -190,7 +190,7 @@ impl ButtonAction {
             }
             ButtonAction::Shortcut { keys } => {
                 let primary = keys.last().copied().unwrap_or(0);
-                let valid_primary = matches!(primary, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x87);
+                let valid_primary = matches!(primary, 0x08 | 0x09 | 0x0D | 0x20 | 0x25..=0x28 | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x87);
                 let valid_modifiers = keys
                     .iter()
                     .take(keys.len().saturating_sub(1))
@@ -531,7 +531,7 @@ fn send_keys(keys: &[u16]) -> Result<()> {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(key),
-                dwFlags: if matches!(key, 0x5B | 0xAD..=0xB3) {
+                dwFlags: if matches!(key, 0x25..=0x28 | 0x2E | 0x5B | 0xAD..=0xB3) {
                     flags | KEYEVENTF_EXTENDEDKEY
                 } else {
                     flags
@@ -640,7 +640,7 @@ mod tests {
                 cfg!(windows)
             );
         }
-        for key in [0x41, 0x30, 0x70, 0x87] {
+        for key in [0x08, 0x09, 0x0D, 0x20, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x41, 0x30, 0x70, 0x87] {
             assert_eq!(
                 ButtonAction::Shortcut {
                     keys: vec![0x11, key]
@@ -649,6 +649,9 @@ mod tests {
                 .is_ok(),
                 cfg!(windows)
             );
+            if key < 0x70 {
+                assert!(ButtonAction::Shortcut { keys: vec![key] }.validate().is_err());
+            }
         }
     }
 

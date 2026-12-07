@@ -42,6 +42,7 @@ use crate::servers::server_packet::handle_packet;
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
 
 struct AppData {
+    http_settings: HttpSettings,
     usb_tx: DeviceSender,
     broadcast_tx: BroadcastSender<PatchEvent>,
     file_paths: FilePaths,
@@ -66,6 +67,7 @@ pub async fn spawn_http_server(
 ) {
     // Create the AppData ONCE, outside the closure
     let app_data = Data::new(RwLock::new(AppData {
+        http_settings: settings.clone(),
         broadcast_tx: broadcast_tx.clone(),
         usb_tx: usb_tx.clone(),
         file_paths: file_paths.clone(),
@@ -76,8 +78,7 @@ pub async fn spawn_http_server(
     let server = HttpServer::new(move || {
         let cors = Cors::default()
             .allowed_origin_fn(|origin, _req_head| {
-                origin.as_bytes().starts_with(b"http://127.0.0.1")
-                    || origin.as_bytes().starts_with(b"http://localhost")
+                origin.to_str().is_ok_and(loopback_origin)
             })
             .allow_any_method()
             .allow_any_header()
@@ -365,6 +366,32 @@ async fn export_diagnostics_log(req: HttpRequest, app_data: Data<RwLock<AppData>
     }
 }
 
+fn loopback_origin(origin: &str) -> bool {
+    origin.parse::<actix_web::http::Uri>().is_ok_and(|uri| {
+        uri.scheme_str() == Some("http")
+            && uri.host().is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]"))
+            && uri.authority().is_some_and(|authority| !authority.as_str().contains('@'))
+            && uri.path() == "/"
+            && uri.query().is_none()
+    })
+}
+
+fn control_request_allowed(req: &HttpRequest, settings: &HttpSettings) -> bool {
+    let host = req.connection_info().host().to_owned();
+    if matches!(settings.bind_address.as_str(), "localhost" | "127.0.0.1" | "::1")
+        && (!req.peer_addr().is_some_and(|peer| peer.ip().is_loopback())
+            || !loopback_origin(&format!("http://{host}")))
+    {
+        return false;
+    }
+    req.headers().get("Origin").is_none_or(|origin| {
+        origin.to_str().is_ok_and(|origin| {
+            origin == format!("http://{host}")
+                || (settings.cors_enabled && loopback_origin(origin))
+        })
+    })
+}
+
 fn local_settings_request(req: &HttpRequest) -> bool {
     let local_peer = req.peer_addr().is_some_and(|peer| peer.ip().is_loopback());
     let host = req.connection_info().host().to_owned();
@@ -481,6 +508,9 @@ async fn websocket(
     req: HttpRequest,
     body: web::Payload,
 ) -> Result<HttpResponse, actix_web::Error> {
+    if !control_request_allowed(&req, &app_data.read().await.http_settings) {
+        return Ok(HttpResponse::Forbidden().finish());
+    }
     let (response, mut session, msg_stream) = actix_ws::handle(&req, body)?;
 
     let data = app_data.read().await;
@@ -670,9 +700,13 @@ async fn send_response(res: WsResponse, session: &mut Session) -> Result<(), Opt
 // news everybody! So do we.. :)
 #[post("/api/command")]
 async fn execute_command(
+    req: HttpRequest,
     request: web::Json<DaemonRequest>,
     app_data: Data<RwLock<AppData>>,
 ) -> HttpResponse {
+    if !control_request_allowed(&req, &app_data.read().await.http_settings) {
+        return HttpResponse::Forbidden().finish();
+    }
     let mut data = app_data.write().await;
 
     // Errors propagate weirdly in the javascript world, so send all as OK, and handle there.
@@ -827,10 +861,14 @@ async fn get_sample(sample: web::Path<String>, app_data: Data<RwLock<AppData>>) 
 
 #[post("/firmware-upload/{serial}")]
 async fn upload_firmware(
+    req: HttpRequest,
     path: web::Path<String>,
     mut payload: Multipart,
     app_data: Data<RwLock<AppData>>,
 ) -> HttpResponse {
+    if !control_request_allowed(&req, &app_data.read().await.http_settings) {
+        return HttpResponse::Forbidden().finish();
+    }
     let serial = path.into_inner();
     let file_path = env::temp_dir().join(format!("{serial}.bin"));
 
@@ -916,8 +954,69 @@ async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
 
 #[cfg(test)]
 mod button_layer_request_tests {
-    use super::local_settings_request;
+    use super::{control_request_allowed, local_settings_request};
+    use goxlr_ipc::HttpSettings;
     use actix_web::test::TestRequest;
+
+    #[actix_web::test]
+    async fn external_browser_requests_are_blocked_before_reaching_the_device() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("slopxlr-http-origin-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let settings_handle = SettingsHandle::load(root.join("settings.json")).await.unwrap();
+        let (usb_tx, mut usb_rx) = tokio::sync::mpsc::channel(8);
+        let (broadcast_tx, _) = tokio::sync::broadcast::channel(8);
+        let app_data = Data::new(RwLock::new(AppData {
+            http_settings: HttpSettings { bind_address: "localhost".into(), ..Default::default() },
+            usb_tx, broadcast_tx, settings_handle, scribble_state: EnumMap::default(),
+            file_paths: FilePaths { profiles: root.clone(), mic_profiles: root.clone(),
+                presets: root.clone(), icons: root.clone(), samples: root.clone(), backups: root.clone() },
+        }));
+        let app = actix_web::test::init_service(App::new().app_data(app_data)
+            .service(websocket).service(execute_command).service(upload_firmware)).await;
+        for path in ["/api/websocket", "/api/command", "/firmware-upload/TEST"] {
+            let request = if path == "/api/websocket" { TestRequest::get() } else { TestRequest::post() };
+            let mut request = request.uri(path).insert_header(("Host", "localhost:14564"))
+                .insert_header(("Origin", "http://external.invalid"))
+                .peer_addr("127.0.0.1:40000".parse().unwrap());
+            if path == "/api/command" { request = request.set_json(DaemonRequest::Ping); }
+            if path.starts_with("/firmware-upload/") {
+                request = request.insert_header(("Content-Type", "multipart/form-data; boundary=audit"))
+                    .set_payload("--audit--\r\n");
+            }
+            let response = actix_web::test::call_service(&app, request.to_request()).await;
+            assert_eq!(response.status(), actix_web::http::StatusCode::FORBIDDEN, "{path}");
+            assert!(usb_rx.try_recv().is_err());
+        }
+        drop(app);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn control_channels_reject_external_origins_and_keep_native_cors_and_lan_access() {
+        let mut settings = HttpSettings { bind_address: "localhost".into(), ..Default::default() };
+        let request = |host: &str, origin: Option<&str>, peer: &str| {
+            let mut request = TestRequest::default().insert_header(("Host", host))
+                .peer_addr(peer.parse().unwrap());
+            if let Some(origin) = origin { request = request.insert_header(("Origin", origin)); }
+            request.to_http_request()
+        };
+        for origin in [None, Some("http://localhost:14564")] {
+            assert!(control_request_allowed(&request("localhost:14564", origin, "127.0.0.1:40000"), &settings));
+        }
+        for origin in ["http://external.invalid", "http://localhost.evil:14564", "null", "http://localhost:8767"] {
+            assert!(!control_request_allowed(&request("localhost:14564", Some(origin), "127.0.0.1:40000"), &settings));
+        }
+        assert!(!control_request_allowed(&request("external.invalid:14564", Some("http://external.invalid:14564"), "127.0.0.1:40000"), &settings));
+        settings.cors_enabled = true;
+        assert!(control_request_allowed(&request("localhost:14564", Some("http://localhost:8767"), "127.0.0.1:40000"), &settings));
+        assert!(!control_request_allowed(&request("localhost:14564", Some("http://localhost.evil:8767"), "127.0.0.1:40000"), &settings));
+        assert!(control_request_allowed(&request("[::1]:14564", Some("http://[::1]:8767"), "[::1]:40000"), &settings));
+        settings.bind_address = "0.0.0.0".into();
+        assert!(control_request_allowed(&request("192.168.1.10:14564", Some("http://192.168.1.10:14564"), "192.168.1.20:40000"), &settings));
+        assert!(!control_request_allowed(&request("192.168.1.10:14564", Some("http://external.invalid"), "192.168.1.20:40000"), &settings));
+    }
 
     #[test]
     fn local_same_origin_is_allowed_but_remote_and_lookalike_hosts_are_rejected() {

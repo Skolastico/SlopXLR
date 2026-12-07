@@ -106,12 +106,14 @@ async fn main() -> Result<()> {
     // error up to the user on Windows.
     if let Err(e) = run_utility().await {
         let args: Cli = Cli::parse();
-        let settings = SettingsHandle::load(args.config).await?;
-
-        if settings.get_log_level().await != LogLevel::Debug {
-            info!("Setting Log Level to Debug for next run..");
-            settings.set_log_level(LogLevel::Debug).await;
-            settings.save().await;
+        if let Ok(settings) = SettingsHandle::load(args.config).await {
+            if settings.get_log_level().await != LogLevel::Debug {
+                info!("Setting Log Level to Debug for next run..");
+                settings.set_log_level(LogLevel::Debug).await;
+                if let Err(save_error) = settings.save().await {
+                    error!("Unable to persist diagnostic log level: {save_error:#}");
+                }
+            }
         }
 
         // Message is Cross-Platform now :)
