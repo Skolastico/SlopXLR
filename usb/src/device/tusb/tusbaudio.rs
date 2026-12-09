@@ -83,6 +83,7 @@ pub struct TUSBAudio<'lib> {
     pnp_thread_running: Arc<Mutex<bool>>,
     discovered_devices: Arc<Mutex<Vec<String>>>,
     refresh_requested: AtomicBool,
+    driver_access: Mutex<DriverAccess>,
 
     // API Related Commands
     get_api_version: Symbol<'lib, GetAPIVersion>,
@@ -109,6 +110,35 @@ pub struct TUSBAudio<'lib> {
 
     // Closing
     close_device: Symbol<'lib, CloseDevice>,
+}
+
+#[derive(Default)]
+struct DriverAccess {
+    active_handles: usize,
+}
+
+impl DriverAccess {
+    fn enumerate(&self, operation: impl FnOnce() -> Result<()>) -> Result<bool> {
+        // Enumeration invalidates every driver handle, including the event monitor's handle.
+        if self.active_handles != 0 {
+            return Ok(false);
+        }
+        operation()?;
+        Ok(true)
+    }
+
+    fn open(&mut self, operation: impl FnOnce() -> Result<u32>) -> Result<u32> {
+        let handle = operation()?;
+        self.active_handles += 1;
+        Ok(handle)
+    }
+
+    fn close(&mut self, operation: impl FnOnce() -> Result<()>) -> Result<()> {
+        assert!(self.active_handles != 0, "Closing an unowned driver handle");
+        let result = operation();
+        self.active_handles -= 1;
+        result
+    }
 }
 
 impl TUSBAudio<'_> {
@@ -144,6 +174,7 @@ impl TUSBAudio<'_> {
             pnp_thread_running: Arc::new(Mutex::new(false)),
             discovered_devices: Arc::new(Mutex::new(Vec::new())),
             refresh_requested: AtomicBool::new(false),
+            driver_access: Mutex::new(DriverAccess::default()),
 
             get_api_version,
             check_api_version,
@@ -191,6 +222,7 @@ impl TUSBAudio<'_> {
     }
 
     pub fn get_driver_version(&self) -> Option<VersionNumber> {
+        let _access = self.driver_access.lock().unwrap();
         match unsafe { LIBRARY.get::<GetDriverInfo>(b"TUSBAUDIO_GetDriverInfo") } {
             Ok(get_driver_info) => {
                 debug!("Fetching Versioning Information..");
@@ -228,32 +260,35 @@ impl TUSBAudio<'_> {
         unsafe { (self.enumerate_devices)() };
     }
 
-    fn detect_devices(&self) -> Result<()> {
-        let mut result_vec = Vec::new();
-        self.enumerate_devices();
+    fn detect_devices(&self) -> Result<bool> {
+        let access = self.driver_access.lock().unwrap();
+        access.enumerate(|| {
+            let mut result_vec = Vec::new();
+            self.enumerate_devices();
 
-        let device_count = self.get_device_count();
-        for i in 0..device_count {
-            match self.open_device_by_index(i) {
-                Ok(handle) => {
-                    match self.get_device_id_string(handle) {
-                        Ok(handle) => result_vec.push(handle),
-                        Err(e) => warn!("Unable to Open Device Handle: {}", e),
+            let device_count = self.get_device_count();
+            for i in 0..device_count {
+                match self.open_device_by_index(i) {
+                    Ok(handle) => {
+                        match self.get_device_id_string(handle) {
+                            Ok(handle) => result_vec.push(handle),
+                            Err(e) => warn!("Unable to Open Device Handle: {}", e),
+                        }
+                        // Try to close it, just in case..
+                        let _ = self.close_device_raw(handle);
                     }
-                    // Try to close it, just in case..
-                    let _ = self.close_device(handle);
-                }
-                Err(e) => {
-                    error!("Unable to Open Device: {}", e);
+                    Err(e) => {
+                        error!("Unable to Open Device: {}", e);
+                    }
                 }
             }
-        }
 
-        // All devices handled, replace the stored vec..
-        let mut discovered = self.discovered_devices.lock().unwrap();
-        *discovered = result_vec;
-
-        Ok(())
+            // All devices handled, replace the stored vec..
+            let mut discovered = self.discovered_devices.lock().unwrap();
+            *discovered = result_vec;
+            self.refresh_requested.store(false, Ordering::Release);
+            Ok(())
+        })
     }
 
     pub fn get_devices(&self) -> Vec<String> {
@@ -397,14 +432,17 @@ impl TUSBAudio<'_> {
     }
 
     pub fn open_device_by_identifier(&self, identifier: String) -> Result<u32> {
-        let device_index = self
-            .discovered_devices
-            .lock()
-            .unwrap()
-            .iter()
-            .position(|id| identifier == id.clone())
-            .ok_or_else(|| anyhow!("Cannot Find Device"))?;
-        self.open_device_by_index(device_index.try_into()?)
+        let mut access = self.driver_access.lock().unwrap();
+        access.open(|| {
+            let device_index = self
+                .discovered_devices
+                .lock()
+                .unwrap()
+                .iter()
+                .position(|id| identifier == id.clone())
+                .ok_or_else(|| anyhow!("Cannot Find Device"))?;
+            self.open_device_by_index(device_index.try_into()?)
+        })
     }
 
     fn open_device_by_index(&self, device_index: u32) -> Result<u32> {
@@ -419,6 +457,10 @@ impl TUSBAudio<'_> {
     }
 
     pub fn close_device(&self, handle: u32) -> Result<()> {
+        self.driver_access.lock().unwrap().close(|| self.close_device_raw(handle))
+    }
+
+    fn close_device_raw(&self, handle: u32) -> Result<()> {
         let close = unsafe { (self.close_device)(handle) };
         if close != 0 {
             bail!("Unable to Close Handle: {}", close);
@@ -487,7 +529,7 @@ impl TUSBAudio<'_> {
                         // We've either hit the end of the list, or something's gone wrong, break
                         // out and double check our handle.
                         if event_result != 3992977442 {
-                            warn!("Error Reading Event! {}", event_result);
+                            warn!("Error Reading Event: {} ({:#x})", self.get_error(event_result), event_result);
                         }
                         break;
                     }
@@ -658,25 +700,25 @@ impl TUSBAudio<'_> {
                     .collect();
                 let interfaces_changed = last_interfaces
                     .as_ref()
-                    .is_none_or(|previous| previous != &interfaces);
+                    .is_none_or(|previous| !iters_equal_anyorder(previous.iter(), interfaces.iter()));
                 let rescan_due = last_enumeration.elapsed() >= Duration::from_secs(5);
                 let refresh_requested = TUSB_INTERFACE.refresh_requested.load(Ordering::Acquire);
-                // Driver enumeration invalidates live handles. Poll for late driver readiness
-                // only when no device is discovered, or after the previous session was closed.
+                // Driver-wide refresh waits for all owned handles to close; late hot-plugged
+                // devices must wait rather than interrupt a healthy device's audio session.
                 if interfaces_changed
                     || refresh_requested
                     || (rescan_due && TUSB_INTERFACE.get_devices().is_empty())
                 {
-                    info!(
-                        "Refreshing GoXLR USB discovery (interfaces changed: {}, closed session: {})",
-                        interfaces_changed, refresh_requested
-                    );
-                    let _ = TUSB_INTERFACE.detect_devices();
-                    TUSB_INTERFACE
-                        .refresh_requested
-                        .store(false, Ordering::Release);
-                    last_interfaces = Some(interfaces);
-                    last_enumeration = Instant::now();
+                    match TUSB_INTERFACE.detect_devices() {
+                        Ok(true) => {
+                            info!("Refreshed GoXLR USB discovery with no open handles (interfaces changed: {}, closed session: {})",
+                                interfaces_changed, refresh_requested);
+                            last_interfaces = Some(interfaces);
+                            last_enumeration = Instant::now();
+                        }
+                        Ok(false) => {}
+                        Err(error) => warn!("Unable to refresh GoXLR USB discovery: {error:#}"),
+                    }
                 }
 
                 if let Some(sender) = ready_sender.take() {
@@ -944,7 +986,6 @@ pub struct EventChannelSender {
     pub(crate) input_changed: Sender<String>,
 }
 
-#[allow(dead_code)]
 fn iters_equal_anyorder<T: Eq + Hash>(
     i1: impl Iterator<Item = T>,
     i2: impl Iterator<Item = T>,
@@ -964,4 +1005,83 @@ fn iters_equal_anyorder<T: Eq + Hash>(
         lookup
     }
     get_lookup(i1) == get_lookup(i2)
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn discovery_waits_for_both_command_and_notification_handles() {
+        let mut access = DriverAccess::default();
+        access.open(|| Ok(1)).unwrap();
+        access.open(|| Ok(2)).unwrap();
+        let pending = AtomicBool::new(true);
+        assert!(!access.enumerate(|| {
+            pending.store(false, Ordering::Release);
+            Ok(())
+        }).unwrap());
+        assert!(pending.load(Ordering::Acquire));
+        access.close(|| Ok(())).unwrap();
+        assert!(!access.enumerate(|| panic!("Event monitor still owns a handle")).unwrap());
+        access.close(|| Ok(())).unwrap();
+        assert!(access.enumerate(|| {
+            pending.store(false, Ordering::Release);
+            Ok(())
+        }).unwrap());
+        assert!(!pending.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn failed_open_does_not_prevent_later_discovery() {
+        let mut access = DriverAccess::default();
+        assert!(access.open(|| bail!("Device is not ready")).is_err());
+        assert!(access.enumerate(|| Ok(())).unwrap());
+    }
+
+    #[test]
+    fn an_invalid_driver_handle_still_releases_session_ownership() {
+        let mut access = DriverAccess::default();
+        access.open(|| Ok(1)).unwrap();
+        assert!(access.close(|| bail!("TSTATUS_INVALID_HANDLE")).is_err());
+        assert!(access.enumerate(|| Ok(())).unwrap());
+    }
+
+    #[test]
+    fn interface_order_changes_do_not_request_driver_enumeration() {
+        let before = [b"interface-a".to_vec(), b"interface-b".to_vec()];
+        let reordered = [b"interface-b".to_vec(), b"interface-a".to_vec()];
+        let replaced = [b"interface-a".to_vec(), b"interface-c".to_vec()];
+        assert!(iters_equal_anyorder(before.iter(), reordered.iter()));
+        assert!(!iters_equal_anyorder(before.iter(), replaced.iter()));
+    }
+
+    #[test]
+    fn opening_a_handle_and_enumerating_cannot_race() {
+        use std::sync::mpsc;
+        let access = Arc::new(Mutex::new(DriverAccess::default()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let opener_access = access.clone();
+        let opener = thread::spawn(move || {
+            opener_access.lock().unwrap().open(|| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok(1)
+            }).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let enumerate_access = access.clone();
+        let (result_tx, result_rx) = mpsc::channel();
+        let enumerator = thread::spawn(move || {
+            let result = enumerate_access.lock().unwrap().enumerate(|| panic!("A live handle was invalidated"));
+            result_tx.send(result.unwrap()).unwrap();
+        });
+        assert!(matches!(result_rx.recv_timeout(Duration::from_millis(20)), Err(mpsc::RecvTimeoutError::Timeout)));
+        release_tx.send(()).unwrap();
+        opener.join().unwrap();
+        assert!(!result_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        enumerator.join().unwrap();
+        access.lock().unwrap().close(|| Ok(())).unwrap();
+    }
 }
