@@ -1,61 +1,69 @@
 # SlopXLR
 
-**The name says it all.** A Windows desktop variant of [GoXLR Utility](https://github.com/GoXLR-on-Linux/goxlr-utility), with a redesigned interface and additional GoXLR Mini controls.
+**English** · [Português (Portugal)](README.pt-PT.md)
 
-SlopXLR builds on the original Utility's device service, audio configuration and profile system. It adds configurable button pages, per-application volume control, a software soundboard for the Mini, and English / Portuguese UI support. It also includes a per-user installer and a portable package.
+Use the four faders on your **GoXLR Mini** to control music, voice chat, games and individual Windows apps. Adjust your microphone and choose what your audience hears.
 
-This is an independent derivative maintained by [Skolastico](https://github.com/Skolastico). It is not an official TC Helicon product or an upstream GoXLR Utility release. Original authorship and licenses are retained.
+**[Download for Windows x64](https://github.com/Skolastico/SlopXLR/releases/latest)** · [Quick start](#quick-start) · [User guide](docs/USER_GUIDE.md) · [What's new](CHANGELOG.md)
 
-**[Download the latest release for Windows x64](https://github.com/Skolastico/SlopXLR/releases/latest)** · [Changelog](CHANGELOG.md)
+![SlopXLR Mixer showing the four physical faders assigned to Microphone, Chat, Music and System, with separate headphone controls.](docs/screenshots/mixer-en.png)
 
-> **Hardware support** — SlopXLR is tested on GoXLR Mini. Standard full-size GoXLR features remain in the code, but have not been physically validated in this fork. The custom Controls and Applications modes are Mini-only. See [validation and limitations](docs/VALIDATION.md).
+The **Mixer** follows the channels on your device. Select a fader name to change what it controls. The screenshots use example settings.
 
-## Get started
+## Quick start
 
-1. Install the official GoXLR audio driver and close other GoXLR Utility instances.
-2. Download the installer or portable ZIP from [Releases](https://github.com/Skolastico/SlopXLR/releases).
-3. Run the installer, or extract the portable ZIP to a writable folder and open **Open.cmd**.
-4. Import an existing Utility configuration when offered, or start fresh.
-5. Select your device and profile. Set the UI language in **Settings → Language**.
+1. Install the official GoXLR audio driver. Quit the GoXLR App and GoXLR Utility if either is running.
+2. Open the [latest release](https://github.com/Skolastico/SlopXLR/releases/latest) and choose **one** download under **Assets**.
+   - **Installer** — Run the file ending in `-setup.exe`. This is the easiest option for most people.
+   - **Portable** — Extract the entire `-portable.zip` to a folder you can write to, then open `Open.cmd`.
+3. Open SlopXLR. Import your existing GoXLR Utility settings when prompted, or start fresh.
+4. Choose your device and profile. To switch between English and Portuguese, go to **Settings → Language**.
 
-Use **Settings → Application updates** to check for updates. For manual upgrades, follow the [installation guide](docs/INSTALLATION.md#updates).
+**Already using SlopXLR?** Check **Settings → Application updates** or follow the [manual upgrade guide](docs/INSTALLATION.md#updates).
 
-## What SlopXLR adds
+**Device support** — Tested on GoXLR Mini. The full-size GoXLR still needs hardware testing. Custom button pages and per-app volume controls are Mini-only.
 
-| Feature | What you can do |
-| --- | --- |
-| New main interface | Use dedicated Mixer, Microphone, Controls, Applications, Routing, Lighting, Sampler, Profiles and Settings pages. |
-| Mini button pages | Assign programs, media keys, keyboard shortcuts, profiles, fader mute and soundboard actions to A–D and Bleep. |
-| Application mode | Control individual Windows applications with the Mini's four faders, with pages, mute, reference volumes and pickup. |
-| Mini soundboard | Use three virtual banks of four slots, multiple clips per slot, sequential/random playback and non-destructive trimming. |
-| Microphone workflow | Use a measured input signal, gate history, simple/detailed controls and local EQ A/B snapshots. |
-| English and Portuguese | Choose the interface language without renaming your profiles, programs or files. |
-| Distribution | Install per user or run a portable copy; import settings; retain user data when reinstalling or uninstalling. |
-| Update verification | Verify signed update metadata and package hashes before replacing program files. |
+## Adjust your microphone
 
-Core channel mixing, microphone processing, routing, profiles, firmware tools and model-specific hardware features are inherited from GoXLR Utility. See the [comparison](docs/COMPARISON.md) for the scope of each addition.
+Open **Microphone** and drag a point on the graph. Move it left or right to choose a frequency, then up or down to boost or cut it. Select **Save microphone profile** to keep your changes.
+
+![Six-band microphone equaliser with draggable points, a live input meter and a gain slider.](docs/screenshots/microphone-en.png)
+
+## Control each app separately
+
+In **Applications**, assign one app to each fader. In this example, you can turn down Spotify with fader A without changing the volume of Discord on fader D. The button below each fader mutes that app.
+
+![Example assignments for faders A to D, with Spotify, Firefox, VLC and Discord on one page.](docs/screenshots/applications-en.png)
+
+[Learn how to switch into Applications mode](docs/USER_GUIDE.md#entering-and-using-applications-mode).
+
+## Choose what goes to your stream
+
+In **Routing**, each row is an audio source. Check a box to send it to an output. To hear music in your headphones without sending it to your stream, check **Headphones** and leave **Stream Mix** unchecked on the **Music** row.
+
+![Routing grid with Music enabled for Headphones and disabled for Stream Mix.](docs/screenshots/routing-en.png)
+
+## More ways to use the Mini
+
+- **Controls** — Set a button to open a program, switch profiles or run a keyboard shortcut.
+- **Sampler** — Add sounds to 12 slots across three banks. Trim a clip without changing the original file.
+- **Profiles and files** — Save separate setups for gaming, calls or streaming.
+
+Closing the window keeps the service running, so your buttons and app controls still work. To stop it, quit SlopXLR from the system tray.
+
+Prefer the original interface? Open **Settings → Advanced options → Previous interface**.
 
 ## Documentation
 
-| Guide | Contents |
-| --- | --- |
-| [Installation and migration](docs/INSTALLATION.md) | Requirements, installer, portable mode, importing, upgrading, data locations and uninstalling. |
-| [User guide](docs/USER_GUIDE.md) | Every application area, hardware gestures, worked examples and what to save. |
-| [Comparison with GoXLR Utility](docs/COMPARISON.md) | Inherited behavior, additions, interface changes and model differences. |
-| [Troubleshooting](docs/TROUBLESHOOTING.md) | Missing device, audio routing, applications, pickup, soundboard, shortcuts and recovery. |
-| [Build and release guide](docs/DEVELOPMENT.md) | Source layout, builds, tests, packaging, release signing and GitHub workflow. |
-| [Validation and limitations](docs/VALIDATION.md) | Confirmed checks and outstanding physical / clean-machine tests. |
-| [Changelog](CHANGELOG.md) | Changes by release. |
-| [Roadmap](ROADMAP.md) | Remaining validation and development priorities. |
-| [Contributing](CONTRIBUTING.md) | Bug reports, changes and translation contributions. |
-| [Security](SECURITY.md) | Local access, release verification and reporting. |
-
-The original interface is available under **Settings → Advanced options → Previous interface**. Button actions and application control are handled by the service and can continue after closing the window; exiting the service stops them.
+- [Installation and migration](docs/INSTALLATION.md) · [User guide](docs/USER_GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Comparison with GoXLR Utility](docs/COMPARISON.md) · [Tests and limitations](docs/VALIDATION.md) · [Roadmap](ROADMAP.md)
+- [Build and release guide](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Credits and licenses
 
-- Device service and original frontend: [GoXLR-on-Linux / GoXLR Utility](https://github.com/GoXLR-on-Linux/goxlr-utility), initially based on commit 49ab4e4.
-- Native window source: [FrostyCoolSlug / goxlr-utility-ui](https://github.com/FrostyCoolSlug/goxlr-utility-ui), initially based on commit e71bb2e, included in ui-wrapper/.
-- SlopXLR customization and distribution: Skolastico.
+[Skolastico](https://github.com/Skolastico) maintains SlopXLR independently of TC Helicon and the original GoXLR Utility team.
 
-The repository retains the upstream Git history. See [LICENSE](LICENSE), [third-party licenses](LICENSE-3RD-PARTY), [wrapper license](ui-wrapper/LICENSE) and [the original README](README-UPSTREAM.md). The release's signed update manifest is separate from Windows executable code signing.
+- The device service and original interface come from [GoXLR Utility](https://github.com/GoXLR-on-Linux/goxlr-utility) at `49ab4e4`.
+- The desktop window comes from [goxlr-utility-ui](https://github.com/FrostyCoolSlug/goxlr-utility-ui) at `e71bb2e`. Its source is in [ui-wrapper](ui-wrapper/).
+
+[License](LICENSE) · [Third-party licenses](LICENSE-3RD-PARTY) · [Window license](ui-wrapper/LICENSE) · [Original README](README-UPSTREAM.md)
