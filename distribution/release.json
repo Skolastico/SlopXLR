@@ -1,8 +1,8 @@
 {
   "product": "SlopXLR",
-  "version": "0.1.0-beta.2",
+  "version": "0.3.0",
   "repository": "Skolastico/SlopXLR",
-  "channel": "beta",
+  "channel": "stable",
   "tested_models": [
     "Mini"
   ],

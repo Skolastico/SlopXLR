@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — Responsive mixer and interactive EQ
+
+- Adapt the mixer, navigation and settings to narrow windows. Show the channels assigned to the physical faders.
+- Edit the microphone EQ by dragging points on the graph. Undo or redo changes and apply a complete curve in one operation.
+- Keep volume controls in sync with hardware changes and show USB latency and session history in diagnostics.
+- Fix a USB discovery issue that could invalidate an active device connection.
+- Keep pending audio imports tied to the original profile, apply new trim points on replay and handle empty or edited soundboard slots.
+- Report failed settings writes and keep a history of saved profiles.
+- Publish Windows x64 packages on the stable channel. GoXLR Mini remains the tested model.
+
 ## 0.1.0-beta.2 — SlopXLR identity and documentation
 
 - Name the application, native window, installer and newly built packages SlopXLR.

@@ -1,4 +1,4 @@
-SlopXLR 0.1.0-beta.2 — Windows x64
+SlopXLR 0.3.0 — Windows x64
 
 An independent variant of GoXLR Utility by Skolastico.
 Source, releases and full guides: https://github.com/Skolastico/SlopXLR
@@ -13,7 +13,7 @@ Installed data: %APPDATA%/Skolastico/GoXLR-Personalizado (legacy compatibility n
 Portable data: user-data, or an existing config/settings.json beside the app.
 Settings contains Language, Application updates and Previous interface under Advanced options.
 Save device/microphone profiles and Controls/Applications changes separately.
-The repository is private: sign in to GitHub to download updates and install manually.
+Check for updates in Settings or download a new package from GitHub Releases.
 Public in-app updates verify RSA signatures and SHA-256; full update testing is pending.
 Reinstalling/uninstalling preserves user data. Keep backups before upgrading.
 Tested on GoXLR Mini. Full-size hardware and a clean second PC still need validation.
@@ -26,7 +26,7 @@ Na primeira abertura podes copiar a configuração original ou começar de raiz.
 A origem é conservada. Reinstalar/desinstalar conserva os dados.
 Definições: Idioma, Atualizações e Interface anterior em Opções avançadas.
 Guarda os perfis e as alterações de Controlos/Aplicações separadamente.
-Repositório privado: entra no GitHub para descarregar atualizações e instala manualmente.
-Beta testada no Mini; falta validar o GoXLR completo e outro computador.
+Procura atualizações nas Definições ou descarrega a nova versão no GitHub Releases.
+Testada no Mini. Falta validar o GoXLR completo e outro computador.
 
 Credits/licenses: LICENSE, LICENSE-UI and LICENSE-3RD-PARTY.

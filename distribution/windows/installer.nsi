@@ -4,7 +4,7 @@ Unicode true
 !include "FileFunc.nsh"
 !include "x64.nsh"
 !ifndef VERSION
- !define VERSION "0.1.0-beta.1"
+ !error "VERSION is required"
 !endif
 !ifndef PACKAGE_DIR
  !error "PACKAGE_DIR is required"
@@ -79,7 +79,7 @@ Function Preflight
   Abort
  ${EndIf}
 FunctionEnd
-Section "SlopXLR (beta)" Main
+Section "SlopXLR" Main
  SectionIn RO
  Call Preflight
  SetOutPath "$INSTDIR"

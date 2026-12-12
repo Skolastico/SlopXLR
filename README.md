@@ -6,7 +6,9 @@ SlopXLR builds on the original Utility's device service, audio configuration and
 
 This is an independent derivative maintained by [Skolastico](https://github.com/Skolastico). It is not an official TC Helicon product or an upstream GoXLR Utility release. Original authorship and licenses are retained.
 
-> **Beta:** Windows x64 and GoXLR Mini are the current distribution target. Standard full-size GoXLR features remain in the code, but have not been physically validated in this fork. The custom Controls and Applications modes are Mini-only. See [validation and limitations](docs/VALIDATION.md).
+**[Download the latest release for Windows x64](https://github.com/Skolastico/SlopXLR/releases/latest)** · [Changelog](CHANGELOG.md)
+
+> **Hardware support** — SlopXLR is tested on GoXLR Mini. Standard full-size GoXLR features remain in the code, but have not been physically validated in this fork. The custom Controls and Applications modes are Mini-only. See [validation and limitations](docs/VALIDATION.md).
 
 ## Get started
 
@@ -16,7 +18,7 @@ This is an independent derivative maintained by [Skolastico](https://github.com/
 4. Import an existing Utility configuration when offered, or start fresh.
 5. Select your device and profile. Set the UI language in **Settings → Language**.
 
-This repository is currently private. Downloading releases requires an account with access. Application updates are installed manually while releases remain private.
+Use **Settings → Application updates** to check for updates. For manual upgrades, follow the [installation guide](docs/INSTALLATION.md#updates).
 
 ## What SlopXLR adds
 

@@ -48,15 +48,13 @@ Import only initializes a destination that does not already contain config/setti
 
 ## Updates
 
-### Current private repository
+### Manual upgrade
 
-Sign in to GitHub with an account that has access, download the newer release, close the service through Settings or its tray menu, and run the newer installer in the same program folder.
+Download the [latest Windows release](https://github.com/Skolastico/SlopXLR/releases/latest), close the service through Settings or its tray menu, and run the newer installer in the same program folder.
 
 For portable copies, extract the newer package separately, then replace program files in the existing folder while the service is stopped. Keep user-data, config, data and backup folders. Do not replace settings or libraries with files from another user's installation.
 
-The in-app update checker does not contain a GitHub token and cannot download private releases. Its GitHub link opens the release page for manual access.
-
-### When public releases are available
+### In-app updates
 
 Settings → Application updates can check public releases. Installing requires confirmation and saved drafts. The helper verifies the pinned RSA signature, signed release metadata and package SHA-256 before stopping the service. It backs up program files, configuration and profiles, starts the replacement service and attempts rollback on failure. Samples stay in their existing library.
 

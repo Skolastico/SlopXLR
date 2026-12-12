@@ -78,18 +78,18 @@ Do not package an active installation's config, profiles, samples, logs, tokens 
 
 The Windows release workflow is manually dispatched. It checks out the selected ref, validates tests/version, installs NSIS, builds both binaries and uploads the five release artifacts. Configure UPDATE_SIGNING_KEY_XML as a repository Actions secret with the matching private XML key before running the packaging job. Without it the workflow fails rather than emitting unsigned updates.
 
-A manual dispatch on a branch produces a build artifact. A dispatch on a version tag can also create its prerelease. The tag must equal v followed by distribution/release.json's version. The workflow has not yet been run with the production signing secret in this repository.
+A manual dispatch on a branch produces a build artifact. A dispatch on a version tag can also create a release. Tags containing `-beta.` produce prereleases. The tag must equal v followed by distribution/release.json's version. The workflow has not yet been run with the production signing secret in this repository.
 
 To publish a release manually:
 
 1. Build and validate the package, update docs, and commit the exact release source.
-2. Create/push a tag such as v0.1.0-beta.2 on that commit.
-3. Create a GitHub prerelease from that tag with English release notes.
+2. Create/push a tag such as v0.3.0 on that commit.
+3. Create a GitHub draft from that tag with English release notes. Mark beta versions as prereleases.
 4. Upload the setup executable, portable ZIP, update.json, update.json.sig and SHA256SUMS.txt.
-5. Compare GitHub's uploaded asset digests with the local checksums.
+5. Compare GitHub's uploaded asset digests with the local checksums before publishing the draft.
 6. Test the installed/portable package and preserve a rollback package before inviting other users to upgrade.
 
-The repository's current private visibility means automatic public-download updates are unavailable. Do not embed an account token into the app to work around that.
+Public releases are available to the updater without a GitHub token. The stable channel skips prereleases.
 
 ## Signing and compatibility
 

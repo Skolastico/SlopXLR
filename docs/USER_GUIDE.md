@@ -181,7 +181,7 @@ Folder controls open the relevant profile, preset, icon and sample libraries for
 ## 12. Settings
 
 - **Language:** English or Portuguese; save drafts before switching.
-- **Application updates:** check public releases or open GitHub. Private releases currently require manual installation.
+- **Application updates:** check for a new version or open [GitHub Releases](https://github.com/Skolastico/SlopXLR/releases/latest). The stable channel skips prereleases.
 - **Advanced options:** open the Previous interface.
 - **Device behavior:** supported mute duration, stream/recording and related device options.
 - **Automatic actions:** ordered shutdown, sleep and resume lists. Add, reorder or remove entries and save each list. Existing custom commands are preserved.
