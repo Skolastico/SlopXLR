@@ -33,12 +33,19 @@ pub trait AttachGoXLR {
 
     fn set_unique_identifier(&mut self, identifier: String);
     fn is_connected(&mut self) -> bool;
+    // A terminal state already known locally, without probing the device.
+    fn session_ended(&self) -> bool {
+        false
+    }
     fn set_is_polling(&mut self, polling: bool);
 }
 
 pub trait ExecutableGoXLR {
     fn request_data(&mut self, command: Command, body: &[u8]) -> Result<Vec<u8>> {
-        self.perform_request(command, body, false)
+        let start = std::time::Instant::now();
+        let response = self.perform_request(command, body, false);
+        crate::latency::record(start.elapsed(), response.is_err());
+        response
     }
 
     fn perform_request(&mut self, command: Command, body: &[u8], retry: bool) -> Result<Vec<u8>>;
@@ -51,7 +58,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
         let mut out = [0; 2];
         LittleEndian::write_u16(&mut out, category.id());
         let result = self.request_data(Command::SystemInfo(SupportsDCPCategory), &out)?;
-        Ok(LittleEndian::read_u16(&result) == 1)
+        Ok(Cursor::new(result).read_u16::<LittleEndian>()? == 1)
     }
 
     fn get_system_info(&mut self) -> Result<()> {
@@ -101,14 +108,14 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             &[],
         )?;
 
-        let serial_slice = &result[..24];
+        let (serial_slice, date_slice) = result.split_at_checked(24)
+            .ok_or_else(|| anyhow::anyhow!("Short serial number response: {} bytes", result.len()))?;
         let serial_len = serial_slice
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(serial_slice.len());
         let serial_number = String::from_utf8_lossy(&serial_slice[..serial_len]).to_string();
 
-        let date_slice = &result[24..];
         let date_len = date_slice
             .iter()
             .position(|&c| c == 0)
@@ -224,7 +231,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
 
     fn get_microphone_level(&mut self) -> Result<u16> {
         let result = self.request_data(Command::GetMicrophoneLevel, &[])?;
-        Ok(LittleEndian::read_u16(&result))
+        Ok(Cursor::new(result).read_u16::<LittleEndian>()?)
     }
 
     fn set_effect_values(&mut self, effects: &[(EffectKey, i32)]) -> Result<()> {
@@ -254,20 +261,12 @@ pub trait GoXLRCommands: ExecutableGoXLR {
     fn get_button_states(&mut self) -> Result<CurrentButtonStates> {
         let result = self.request_data(Command::GetButtonStates, &[])?;
         let mut pressed = EnumSet::empty();
-        let mut mixers = [0; 4];
+        let mut cursor = Cursor::new(result);
+        let button_states = cursor.read_u32::<LittleEndian>()?;
         let mut encoders = [0; 4];
-        let button_states = LittleEndian::read_u32(&result[0..4]);
-
-        mixers[0] = result[8];
-        mixers[1] = result[9];
-        mixers[2] = result[10];
-        mixers[3] = result[11];
-
-        // These can technically be negative, cast straight to i8
-        encoders[0] = result[4] as i8; // Pitch
-        encoders[1] = result[5] as i8; // Gender
-        encoders[2] = result[6] as i8; // Reverb
-        encoders[3] = result[7] as i8; // Echo
+        cursor.read_i8_into(&mut encoders)?;
+        let mut mixers = [0; 4];
+        std::io::Read::read_exact(&mut cursor, &mut mixers)?;
 
         for button in EnumSet::<Buttons>::all() {
             if button_states & (1 << button as u8) != 0 {
@@ -312,7 +311,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             Command::ExecuteFirmwareUpdateCommand(FirmwareCommand::START),
             &[],
         )?;
-        let code = LittleEndian::read_u32(&result[0..4]);
+        let code = Cursor::new(result).read_u32::<LittleEndian>()?;
         if code != 0 {
             bail!("Invalid Response Received!");
         }
@@ -377,8 +376,9 @@ pub trait GoXLRCommands: ExecutableGoXLR {
         )?;
 
         // Grab the Hash and Count from the result..
-        let hash = LittleEndian::read_u32(&result[0..4]);
-        let count = LittleEndian::read_u32(&result[4..8]);
+        let mut cursor = Cursor::new(result);
+        let hash = cursor.read_u32::<LittleEndian>()?;
+        let count = cursor.read_u32::<LittleEndian>()?;
 
         Ok((hash, count))
     }
@@ -389,7 +389,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             &[],
         )?;
 
-        let output = LittleEndian::read_u32(&result);
+        let output = Cursor::new(result).read_u32::<LittleEndian>()?;
         if output != 0 {
             bail!("Unexpected Result from Verify: {}", output);
         }
@@ -461,7 +461,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             &[],
         )?;
 
-        let output = LittleEndian::read_u32(&result);
+        let output = Cursor::new(result).read_u32::<LittleEndian>()?;
         if output != 0 {
             bail!("Unexpected Result from Finalise: {}", output);
         }
@@ -523,7 +523,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             Command::ExecuteFirmwareUpdateCommand(FirmwareCommand::ABORT),
             &[],
         )?;
-        let value = LittleEndian::read_u32(&result);
+        let value = Cursor::new(result).read_u32::<LittleEndian>()?;
         Ok(value)
     }
 
@@ -533,7 +533,7 @@ pub trait GoXLRCommands: ExecutableGoXLR {
             &[],
         )?;
 
-        let output = LittleEndian::read_u32(&result);
+        let output = Cursor::new(result).read_u32::<LittleEndian>()?;
         if output != 0 {
             bail!("Unexpected Result from Reboot: {}", output);
         }
@@ -585,5 +585,37 @@ impl UsbData {
     }
     pub fn product_name(&self) -> String {
         self.product_name.clone()
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    struct Reply(Vec<u8>);
+    impl ExecutableGoXLR for Reply {
+        fn perform_request(&mut self, _: Command, _: &[u8], _: bool) -> Result<Vec<u8>> {
+            Ok(self.0.clone())
+        }
+        fn get_descriptor(&self) -> Result<UsbData> {
+            unreachable!()
+        }
+    }
+    impl GoXLRCommands for Reply {}
+
+    #[test]
+    fn short_responses_return_errors_and_the_next_read_still_works() -> Result<()> {
+        for size in 0..24 {
+            let mut reply = Reply(vec![0; size]);
+            assert!(reply.get_serial_number().is_err());
+            assert_eq!(reply.get_button_states().is_ok(), size >= 12);
+            assert_eq!(reply.get_microphone_level().is_ok(), size >= 2);
+            reply.0 = vec![0, 0, 0, 0, 255, 2, 3, 4, 5, 6, 7, 8];
+            let state = reply.get_button_states()?;
+            assert_eq!(state.encoders, [-1, 2, 3, 4]);
+            assert_eq!(state.volumes, [5, 6, 7, 8]);
+        }
+        assert!(Reply(vec![0; 24]).get_serial_number().is_ok());
+        Ok(())
     }
 }

@@ -20,6 +20,22 @@ A real connected Mini was queried and the application service was restarted with
 - A production GitHub Actions run with the repository signing secret configured.
 - Windows executable code signing.
 
+## Local stability and performance checks, 12 December 2026
+
+51 Rust tests passed across the daemon, IPC contract, profile loader and USB library. 59 Node tests passed with `node --test tests/*.test.mjs tests/*.test.cjs`. The Rust suite used `cargo test --release --locked -p goxlr-usb -p goxlr-profile-loader -p goxlr-daemon -p goxlr-ipc --lib --bins --test redesign_contract`.
+
+| Scenario | Before | After |
+|---|---:|---:|
+| Extra HTTP calls for 15 simulated mixer volume events spaced 75 ms apart in Edge | 45 | 0 |
+| Mini EQ memory application, API commands | 12 | 1 |
+| Full EQ memory application, API commands | 20 | 1 |
+
+The browser check used an isolated server with simulated WebSocket notifications and command responses. The mixer displayed the expected final volume. The HTTP comparison excludes the initial load and periodic fallback. The EQ command counts follow the UI code, with simulated USB tests checking one 96-byte Mini payload and one 160-byte full-size payload. These figures measure request counts only. The physical Mini retained its mixer and microphone settings, button bindings and application assignments across the local upgrade.
+
+## Monitoring an installed Mini
+
+Run `node tests/mini-stability.mjs 86400 30` from the source directory to sample the local diagnostics endpoint every 30 seconds for a day. For a short check use `node tests/mini-stability.mjs 30 5`. Keep the computer awake. The script only reads diagnostics. It reports changes to the service session, disconnects, new USB errors or failed requests, and unavailable readings. Any such observation gives a nonzero exit code. The maximum is the highest value observed in the sampled windows. This check cannot detect an audible dropout that leaves no device or service events.
+
 ## How to run an acceptance check
 
 Back up your profiles/configuration and note the device/microphone profile names first. Use low listening levels for the soundboard check.

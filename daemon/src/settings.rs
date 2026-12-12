@@ -253,6 +253,7 @@ impl SettingsHandle {
             return Err(error);
         }
         *self.saved_settings.write().await = settings.clone();
+        self.control_updates.send_replace(());
         Ok(())
     }
 
@@ -289,6 +290,7 @@ impl SettingsHandle {
             return Err(error);
         }
         *self.saved_settings.write().await = settings.clone();
+        self.control_updates.send_replace(());
         Ok(())
     }
 

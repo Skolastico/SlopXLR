@@ -17,10 +17,10 @@ use mime_guess::mime::IMAGE_PNG;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs;
 use std::io::Write;
 use std::path::{Component, PathBuf};
-use std::{env, fs};
+use crate::firmware::firmware_update::FirmwareInput;
 use tokio::sync::broadcast::Sender as BroadcastSender;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::{RwLock, oneshot};
@@ -42,6 +42,7 @@ use crate::servers::server_packet::handle_packet;
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
 
 struct AppData {
+    diagnostics: std::sync::Arc<std::sync::Mutex<super::diagnostics::Diagnostics>>,
     http_settings: HttpSettings,
     usb_tx: DeviceSender,
     broadcast_tx: BroadcastSender<PatchEvent>,
@@ -67,6 +68,7 @@ pub async fn spawn_http_server(
 ) {
     // Create the AppData ONCE, outside the closure
     let app_data = Data::new(RwLock::new(AppData {
+        diagnostics: Default::default(),
         http_settings: settings.clone(),
         broadcast_tx: broadcast_tx.clone(),
         usb_tx: usb_tx.clone(),
@@ -210,77 +212,6 @@ async fn set_application_controls(
     }
 }
 
-#[derive(Serialize)]
-struct DiagnosticEvent {
-    time: String,
-    kind: &'static str,
-    message: String,
-}
-
-#[derive(Serialize)]
-struct DiagnosticSummary {
-    mini_connected: Option<bool>,
-    last_usb_issue: Option<DiagnosticEvent>,
-    recovery: Option<DiagnosticEvent>,
-    recovery_seconds: Option<u64>,
-    events: Vec<DiagnosticEvent>,
-    log_available: bool,
-}
-
-fn is_usb_issue(line: &str) -> bool {
-    line.contains("TSTATUS_")
-        || line.contains("Timeout Awaiting Response")
-        || line.contains("No USB response")
-        || line.contains("USB response channel has closed")
-        || line.contains("USB event handle invalidated")
-        || line.contains("Error Reading Event")
-        || line.contains("USB session has ended")
-        || (line.contains("USB command") && line.contains(" failed;"))
-        || (line.contains("USB response for") && line.contains(" failed;"))
-}
-
-fn diagnostic_recovery(line: &str) -> Option<&'static str> {
-    if line.contains("USB protocol counter resynchronized") {
-        Some("Leitura recuperada após sincronizar a comunicação USB")
-    } else if line.contains("] GoXLR ready, profiles applied in ") {
-        Some("Mini ligado e perfil aplicado")
-    } else {
-        None
-    }
-}
-
-fn diagnostic_event(line: &str, kind: &'static str) -> DiagnosticEvent {
-    let time = line
-        .get(..8)
-        .filter(|time| time.as_bytes().get(2) == Some(&b':'))
-        .unwrap_or("");
-    let message = line
-        .split_once("] ")
-        .map(|(_, message)| message)
-        .unwrap_or(line)
-        .trim();
-    DiagnosticEvent {
-        time: time.to_owned(),
-        kind,
-        message: message.to_owned(),
-    }
-}
-
-fn diagnostic_elapsed_seconds(start: &str, end: &str) -> Option<u64> {
-    let parse = |time: &str| {
-        let mut parts = time.split(':').map(str::parse::<u64>);
-        Some(parts.next()?.ok()? * 3600 + parts.next()?.ok()? * 60 + parts.next()?.ok()?)
-    };
-    let start = parse(start)?;
-    let end = parse(end)?;
-    let seconds = if end >= start {
-        end - start
-    } else {
-        end + 24 * 3600 - start
-    };
-    (seconds <= 30 * 60).then_some(seconds)
-}
-
 #[get("/api/diagnostics")]
 async fn get_diagnostics(req: HttpRequest, app_data: Data<RwLock<AppData>>) -> HttpResponse {
     if !local_settings_request(&req) {
@@ -288,48 +219,12 @@ async fn get_diagnostics(req: HttpRequest, app_data: Data<RwLock<AppData>>) -> H
     }
     let settings = app_data.read().await.settings_handle.clone();
     let log_directory = settings.get_log_directory().await;
-    let log = fs::read_to_string(log_directory.join("goxlr-daemon.log")).ok();
-    let lines: Vec<&str> = log.as_deref().unwrap_or_default().lines().collect();
-    let issue_index = lines.iter().rposition(|line| is_usb_issue(line));
-    let last_usb_issue = issue_index.map(|index| diagnostic_event(lines[index], "issue"));
-    let recovery_index = issue_index.and_then(|issue| {
-        lines
-            .iter()
-            .enumerate()
-            .skip(issue + 1)
-            .find_map(|(index, line)| diagnostic_recovery(line).map(|_| index))
-    });
-    let recovery = recovery_index.map(|index| {
-        diagnostic_event(
-            lines[index],
-            diagnostic_recovery(lines[index]).unwrap_or("recovery"),
-        )
-    });
-    let recovery_seconds = issue_index
-        .zip(recovery_index)
-        .and_then(|(issue, recovery)| {
-            diagnostic_elapsed_seconds(
-                &diagnostic_event(lines[issue], "issue").time,
-                &diagnostic_event(lines[recovery], "recovery").time,
-            )
-        });
-    let events = lines
-        .iter()
-        .filter_map(|line| {
-            if is_usb_issue(line) {
-                Some(diagnostic_event(line, "issue"))
-            } else if line.contains("] Device Disconnected") {
-                Some(diagnostic_event(line, "disconnect"))
-            } else {
-                diagnostic_recovery(line).map(|kind| diagnostic_event(line, kind))
-            }
-        })
-        .rev()
-        .take(12)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let cache = app_data.read().await.diagnostics.clone();
+    let Ok(Ok(mut report)) = web::block(move || {
+        cache.lock().map(|mut c| c.read(&log_directory.join("goxlr-daemon.log"))).map_err(|_| ())
+    }).await else {
+        return HttpResponse::ServiceUnavailable().finish();
+    };
     let status = get_status(app_data).await;
     let mini_connected = status.ok().map(|status| {
         status
@@ -337,14 +232,9 @@ async fn get_diagnostics(req: HttpRequest, app_data: Data<RwLock<AppData>>) -> H
             .values()
             .any(|mixer| mixer.hardware.device_type == goxlr_types::DeviceType::Mini)
     });
-    HttpResponse::Ok().json(DiagnosticSummary {
-        mini_connected,
-        last_usb_issue,
-        recovery,
-        recovery_seconds,
-        events,
-        log_available: log.is_some(),
-    })
+    report.mini_connected = mini_connected;
+    report.include_latency();
+    HttpResponse::Ok().json(report)
 }
 
 #[get("/api/diagnostics/log")]
@@ -535,7 +425,18 @@ async fn websocket(
                         break e;
                     }
                 }
-                Ok(patch) = broadcast_rx.recv() => {
+                result = broadcast_rx.recv() => {
+                    let patch = match result {
+                        Ok(patch) => patch,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            // A delta after a gap cannot be applied to the client's snapshot.
+                            break Some(CloseReason {
+                                code: CloseCode::Again,
+                                description: Some("Status changed too quickly; reconnect".into()),
+                            });
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break None,
+                    };
                     let message = WsResponse(WebsocketResponse {
                         id: u64::MAX,
                         data: DaemonResponse::Patch(patch.data),
@@ -707,10 +608,10 @@ async fn execute_command(
     if !control_request_allowed(&req, &app_data.read().await.http_settings) {
         return HttpResponse::Forbidden().finish();
     }
-    let mut data = app_data.write().await;
+    let mut usb_tx = app_data.read().await.usb_tx.clone();
 
     // Errors propagate weirdly in the javascript world, so send all as OK, and handle there.
-    match handle_packet(request.0, &mut data.usb_tx).await {
+    match handle_packet(request.0, &mut usb_tx).await {
         Ok(result) => HttpResponse::Ok().json(result),
         Err(error) => HttpResponse::Ok().json(DaemonResponse::Error(error.to_string())),
     }
@@ -764,11 +665,11 @@ async fn get_scribble(
     let final_height = 64;
 
     // Now we need to grab the DaemonResponse to get the layout of the scribble
-    let mut data = app_data.write().await;
+    let mut usb_tx = app_data.read().await.usb_tx.clone();
     let request = DaemonRequest::GetStatus;
 
     // Pull out the scribble configuration from the Daemon Status
-    let scribble = handle_packet(request, &mut data.usb_tx)
+    let scribble = handle_packet(request, &mut usb_tx)
         .await
         .ok()
         .and_then(|response| match response {
@@ -783,6 +684,7 @@ async fn get_scribble(
         return HttpResponse::NotFound().finish();
     }
 
+    let mut data = app_data.write().await;
     let state = &data.scribble_state[fader];
     if state.scribble_config == scribble && state.png_data.is_some() {
         // If we already have the PNG data, return it.
@@ -853,7 +755,12 @@ async fn get_sample(sample: web::Path<String>, app_data: Data<RwLock<AppData>>) 
         let mime_type = MimeGuess::from_path(path.clone()).first_or_octet_stream();
         let mut builder = HttpResponse::Ok();
         builder.insert_header(ContentType(mime_type));
-        return builder.body(fs::read(path).unwrap());
+        return match web::block(move || fs::read(path)).await {
+            Ok(Ok(bytes)) => builder.body(bytes),
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound =>
+                HttpResponse::NotFound().finish(),
+            _ => HttpResponse::InternalServerError().finish(),
+        };
     }
 
     HttpResponse::NotFound().finish()
@@ -870,7 +777,6 @@ async fn upload_firmware(
         return HttpResponse::Forbidden().finish();
     }
     let serial = path.into_inner();
-    let file_path = env::temp_dir().join(format!("{serial}.bin"));
 
     let mut field = match payload.next().await {
         Some(Ok(field)) => field,
@@ -881,7 +787,7 @@ async fn upload_firmware(
         None => return HttpResponse::BadRequest().body("No file found in request"),
     };
 
-    let mut file = match File::create(&file_path) {
+    let mut file = match tempfile::Builder::new().suffix(".bin").tempfile() {
         Ok(f) => f,
         Err(e) => {
             return HttpResponse::InternalServerError().body(format!("Failed to create file: {e}"));
@@ -903,23 +809,16 @@ async fn upload_firmware(
         }
     }
 
-    // When we get here, the file has been uploaded successfully...
-    let data = app_data.read().await;
+    let usb_tx = app_data.read().await.usb_tx.clone();
     let (tx, rx) = oneshot::channel();
-
-    let _ = data
-        .usb_tx
-        .send(DeviceCommand::RunFirmwareUpdate(
-            serial,
-            Some(file_path),
-            false,
-            tx,
-        ))
-        .await;
-    let result = rx.await;
-    match result {
-        Ok(_) => HttpResponse::Ok().body(serde_json::to_string(&DaemonResponse::Ok).unwrap()),
-        Err(e) => HttpResponse::InternalServerError().body(format!("Error Occurred: {e}")),
+    let upload = FirmwareInput::Upload(std::sync::Arc::new(file.into_temp_path()));
+    if usb_tx.send(DeviceCommand::RunFirmwareUpdate(serial, Some(upload), false, tx)).await.is_err() {
+        return HttpResponse::ServiceUnavailable().finish();
+    }
+    match rx.await {
+        Ok(Ok(())) => HttpResponse::Ok().json(DaemonResponse::Ok),
+        Ok(Err(error)) => HttpResponse::Conflict().body(error.to_string()),
+        Err(_) => HttpResponse::ServiceUnavailable().finish(),
     }
 }
 
@@ -942,10 +841,10 @@ async fn default(req: HttpRequest) -> HttpResponse {
 }
 
 async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
-    let mut data = app_data.write().await;
+    let mut usb_tx = app_data.read().await.usb_tx.clone();
     let request = DaemonRequest::GetStatus;
 
-    let result = handle_packet(request, &mut data.usb_tx).await?;
+    let result = handle_packet(request, &mut usb_tx).await?;
     match result {
         DaemonResponse::Status(status) => Ok(status),
         _ => Err(anyhow!("Unexpected Daemon Status Result: {:?}", result)),
@@ -968,11 +867,20 @@ mod button_layer_request_tests {
         let (usb_tx, mut usb_rx) = tokio::sync::mpsc::channel(8);
         let (broadcast_tx, _) = tokio::sync::broadcast::channel(8);
         let app_data = Data::new(RwLock::new(AppData {
+            diagnostics: Default::default(),
             http_settings: HttpSettings { bind_address: "localhost".into(), ..Default::default() },
             usb_tx, broadcast_tx, settings_handle, scribble_state: EnumMap::default(),
             file_paths: FilePaths { profiles: root.clone(), mic_profiles: root.clone(),
                 presets: root.clone(), icons: root.clone(), samples: root.clone(), backups: root.clone() },
         }));
+        let blocked = actix_web::rt::spawn(get_status(app_data.clone()));
+        let Some(DeviceCommand::SendDaemonStatus(reply)) = usb_rx.recv().await else {
+            panic!("expected status request");
+        };
+        assert!(app_data.try_write().is_ok(), "USB reads must not block HTTP state");
+        drop(reply);
+        assert!(blocked.await.unwrap().is_err());
+
         let app = actix_web::test::init_service(App::new().app_data(app_data)
             .service(websocket).service(execute_command).service(upload_firmware)).await;
         for path in ["/api/websocket", "/api/command", "/firmware-upload/TEST"] {
@@ -989,6 +897,28 @@ mod button_layer_request_tests {
             assert_eq!(response.status(), actix_web::http::StatusCode::FORBIDDEN, "{path}");
             assert!(usb_rx.try_recv().is_err());
         }
+        let request = TestRequest::post().uri("/firmware-upload/TEST")
+            .insert_header(("Host", "localhost:14564"))
+            .insert_header(("Origin", "http://localhost:14564"))
+            .insert_header(("Content-Type", "multipart/form-data; boundary=audit"))
+            .peer_addr("127.0.0.1:40000".parse().unwrap())
+            .set_payload("--audit\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.bin\"\r\n\r\ntest\r\n--audit--\r\n")
+            .to_request();
+        let receiver = async {
+            let Some(DeviceCommand::RunFirmwareUpdate(_, Some(FirmwareInput::Upload(path)), _, reply)) = usb_rx.recv().await else {
+                panic!("expected a temporary upload");
+            };
+            assert_eq!(fs::read(path.as_ref()).unwrap(), b"test");
+            let filename = path.to_path_buf();
+            drop(path);
+            reply.send(Err(anyhow!("already in progress"))).unwrap();
+            filename
+        };
+        let (response, filename) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(actix_web::test::call_service(&app, request), receiver)
+        }).await.unwrap();
+        assert_eq!(response.status(), actix_web::http::StatusCode::CONFLICT);
+        assert!(!filename.exists());
         drop(app);
         fs::remove_dir_all(&root).unwrap();
     }

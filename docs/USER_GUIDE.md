@@ -4,6 +4,8 @@
 
 The names below refer to the English interface. Change the language under Settings → Language.
 
+The sidebar switches to icons in medium windows. Hover or use Tab to reveal each name. At 720 pixels and below, the bottom bar gives direct access to Mixer, Microphone, Controls and Applications. Use More for the full list. Longer pages such as Settings include a Jump to section menu. On a narrow Microphone page, use the shortcuts above the graph to reach Input, Gate or Compressor.
+
 ## 1. Device, profiles and saving
 
 Select the connected device and device profile at the top of the window. The header shows whether the Mini is in Normal, Actions or Applications mode. Confirm the active mode before using the hardware controls.
@@ -26,13 +28,19 @@ Editing an action or application association creates a draft. Use its Save contr
 
 Adjust channel and output volumes, toggle mute and configure supported submix controls. Volumes are represented by the device's real range. Available channels and features follow the connected model.
 
-Use Controls → Faders for channel assignments and physical mute behavior. A channel mute is separate from muting an individual Windows application. Save the device profile to retain adjustments.
+The four strips follow the current hardware assignments. Drag a fader vertically in a wide window or horizontally in a narrow one. Use the arrow keys for fine adjustments. A highlighted crossed-out speaker means the assigned mute is active. The numbers are volume percentages.
+
+Select a fader name to edit its channel and mute behavior, or open Controls → Fader channels. A channel mute is separate from muting an individual Windows application. Save the device profile to retain adjustments.
 
 ## 3. Microphone
 
 Choose the microphone type that matches your connection, then set gain while speaking normally. The input meter and history show measured input before processing; the dashed line marks the configured gate threshold.
 
-Use the equalizer's simple controls for broad adjustments, or the detailed controls for individual bands and frequencies. Mini and full-size GoXLR have different bands. The graph illustrates band gains; it is not an acoustic frequency-response measurement.
+In either view, drag a numbered point horizontally to change frequency and vertically to change gain. The Mini has six bands and the full-size GoXLR has ten. The shaded area shows the selected band's frequency range. The graph previews your changes while you drag. Release to send both values together, or press Esc to cancel.
+
+Use the arrow keys on a point for frequency (left and right) or gain (up and down). Hold Shift with left or right for the smallest frequency step. Home resets the selected gain to 0 dB. For exact values, choose a band and type in the Hz or dB field. Press Enter to apply. Save the microphone profile to keep changes after restart.
+
+The graph illustrates the band gains. To step through up to 50 EQ edits, use Undo (Ctrl+Z) or Redo (Ctrl+Y) on the microphone page outside text fields. Changes are applied to the device immediately. The in-memory history clears on a page reload or when the editor detects a different device, microphone profile or external EQ edit. Applying a memory, resetting the curve or adjusting a frequency group submits all bands in one request. A stale curve is rejected, so refresh before trying again.
 
 Gate controls determine when the microphone is attenuated. Compressor controls reduce level differences; makeup gain compensates after compression. Detailed views expose the supported timing and ratio options. Other supported microphone processing is available further down the page.
 
@@ -136,6 +144,8 @@ The Mini has a software soundboard with virtual banks A–C and four slots per b
 
 Multiple clips can use sequential or random order. Use the waveform/trim controls to set start and end percentages for an assigned clip. Trimming does not edit the original file. The start must remain before the end. Save the device profile after changes.
 
+Missing audio stays assigned to the slot, including its trim and gain. Restore the original file at its previous path or remove the assignment explicitly. If a hardware action changes the profile while you edit a clip, reopen the editor before applying the cut.
+
 Library preview plays through the browser/WebView's default audio output. Actual Mini soundboard playback uses the service's audio engine and the Mini's System output, following your routing matrix. A working preview therefore does not prove that the stream routing is correct.
 
 On a full-size GoXLR, the existing hardware sampler bank, playback and configuration controls remain. Hardware recording and full-size sampler behavior still require physical validation in SlopXLR.
@@ -162,6 +172,10 @@ These features are inherited hardware capabilities and have not been tested on a
 
 Create a new device or microphone profile, save current settings as a new name, load existing profiles, load profile colors only, or remove a profile. Choose the appropriate device/microphone save control.
 
+When you save an existing device or microphone profile, the service tries to keep its previous contents in the configured backups folder under `history`. Each profile has a separate folder with up to five revisions. Consecutive identical copies are skipped. Files are named with UTC timestamps, newest last. This history is separate from the automatic startup recovery copy. If the history folder is unavailable, the service logs a warning and still tries to save the profile.
+
+To restore the latest previous version of the active profile, enter a **new name** in the correct device or microphone form and choose **Recover previous version as a copy**. This creates a separate file. Load it from the list when you want to use it. If no earlier save is available, nothing is replaced. For older revisions, open the backups folder and copy a revision under a new name into the appropriate profile folder. Keep its file extension. Deleting a profile does not erase its history.
+
 Folder controls open the relevant profile, preset, icon and sample libraries for file management. Import/export uses those files and folders; SlopXLR is not a cloud synchronization service. Keep backups before replacing profile files manually.
 
 ## 12. Settings
@@ -178,6 +192,8 @@ Folder controls open the relevant profile, preset, icon and sample libraries for
 
 ## 13. Diagnostics
 
-Review connection status, recent events and USB recovery information. The complete diagnostics page can refresh and export the service's diagnostic information. Raw messages may retain their original language. Review exported content before posting it, since it can contain device identifiers, paths and profile names.
+The USB response panel shows the 95th percentile and maximum duration of the last 256 logical USB requests across all devices, or fewer after startup. These times include retries. The request and failure counters cover the whole service session. The panel also displays up to five earlier sessions still present in the log. USB request timings do not measure microphone or playback latency.
+
+Review connection status, USB errors, disconnections and the latest recovery. Counts start with the most recent service startup in the log. When the start marker is unavailable, counts cover only the current log file. One disconnection may generate several errors. Refresh the diagnostic to read the latest events. The complete diagnostics page can refresh and export the service's diagnostic information. Raw messages may retain their original language. Review exported content before posting it, since it can contain device identifiers, paths and profile names.
 
 Use the [troubleshooting guide](TROUBLESHOOTING.md) when a saved configuration does not behave as expected. Physical button gestures, audible output and a full Windows reboot still need user verification; automated tests do not substitute for those checks.

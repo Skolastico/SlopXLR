@@ -21,3 +21,22 @@ export async function mountWave(){if(!library.selected||!document.getElementById
  const svg=document.getElementById('sample-wave');svg.addEventListener('pointerdown',e=>{if(!library.clip)return;const rect=svg.getBoundingClientRect(),value=Math.max(0,Math.min(100,(e.clientX-rect.left)/rect.width*100));drag=Math.abs(value-library.clip.start)<Math.abs(value-library.clip.stop)?'start':'stop';svg.setPointerCapture(e.pointerId);move(e);});svg.addEventListener('pointermove',move);svg.addEventListener('pointerup',()=>drag=null);svg.addEventListener('pointercancel',()=>drag=null);
  try{const data=await decodeWave(file);if(token!==generation||file!==library.selected)return;document.getElementById('sample-peaks')?.setAttribute('d',data.path);document.getElementById('wave-status').textContent=__tr`Duração: ${data.duration.toFixed(1)} segundos${library.clip?__tr(' · pré-escuta limitada ao corte escolhido'):''}.`;}catch(e){if(token===generation&&document.getElementById('wave-status'))document.getElementById('wave-status').textContent=__tr('Forma de onda indisponível. ')+e.message;}}
 function move(e){if(!drag||!library.clip)return;const rect=e.currentTarget.getBoundingClientRect(),value=Math.round(Math.max(0,Math.min(100,(e.clientX-rect.left)/rect.width*100))*10)/10,c=library.clip;document.getElementById('clip-'+drag).value=drag==='start'?Math.min(value,c.stop-.1):Math.max(value,c.start+.1);updateClip();}
+
+export function trimCommand(clip, start, end) {
+  if (!(start >= 0 && start < end && end <= 100)) {
+    throw new Error(__tr('O início deve ficar antes do fim.'));
+  }
+  const {profile, bank, button, index, file, previous} = clip;
+  return {SetSampleTrim: {profile, bank, button, index, file, previous, range: [start, end]}};
+}
+
+export function sampleLookup(samples) {
+  if (!samples) return () => true;
+  const names = new Set();
+  for (const key of Object.keys(samples)) {
+    const path = clean(key).toLowerCase();
+    names.add(path);
+    names.add(path.split('/').pop());
+  }
+  return file => names.has(clean(file).toLowerCase());
+}

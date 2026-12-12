@@ -2,7 +2,7 @@ use crate::device::Device;
 use crate::events::EventTriggers;
 use crate::files::extract_defaults;
 use crate::firmware::firmware_update::{
-    FirmwareMessages, FirmwareRequest, FirmwareUpdateDevice, FirmwareUpdateSettings,
+    FirmwareInput, FirmwareMessages, FirmwareRequest, FirmwareUpdateDevice, FirmwareUpdateSettings,
     do_firmware_update, start_firmware_update,
 };
 use crate::platform::{get_ui_app_path, has_autostart, set_autostart};
@@ -25,7 +25,6 @@ use log::{debug, error, info, warn};
 use reqwest::{ClientBuilder, StatusCode};
 use std::collections::{BTreeMap, HashMap};
 use std::env;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::Sender as BroadcastSender;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -49,7 +48,7 @@ pub enum DeviceCommand {
         oneshot::Sender<Result<()>>,
     ),
     GetDeviceMicLevel(String, oneshot::Sender<Result<f64>>),
-    RunFirmwareUpdate(String, Option<PathBuf>, bool, oneshot::Sender<Result<()>>),
+    RunFirmwareUpdate(String, Option<FirmwareInput>, bool, oneshot::Sender<Result<()>>),
     ContinueFirmwareUpdate(String, oneshot::Sender<Result<()>>),
     ClearFirmwareState(String, oneshot::Sender<Result<()>>),
 }
@@ -141,6 +140,7 @@ pub async fn spawn_usb_handler(
     )
     .await;
 
+    let mut published = serde_json::to_value(&daemon_status).ok();
     let mut shutdown_triggered = false;
     let _ = ready_tx.send(());
 
@@ -154,27 +154,10 @@ pub async fn spawn_usb_handler(
             Some(received) = firmware_update_receiver.recv() => {
                 match received {
                     FirmwareRequest::SetUpdateState(serial,status) => {
-                        if let Some(state) = devices_firmware.get_mut(&serial) {
-                            state.status.state = status;
-                            state.status.progress = 0;
-                            change_found = true;
-                        } else {
-                            // We don't have a state for this device, set one.
-                            let status = FirmwareStatus {
-                                state: status,
-                                progress: 0,
-                                error: None
-                            };
-
-                            // Only create this if the serial is present..
-                            if devices.contains_key(&serial) {
-                                // Get the current status..
-                                let state = devices_firmware.get_mut(&serial).unwrap();
-                                state.status = status;
-
-                                change_found = true;
-                            }
-                        }
+                        change_found = set_firmware_stage(
+                            devices_firmware.get_mut(&serial).map(|update| &mut update.status),
+                            status,
+                        );
                     }
                     FirmwareRequest::SetStateProgress(serial, progress) => {
                         if let Some(state) = devices_firmware.get_mut(&serial) {
@@ -281,6 +264,9 @@ pub async fn spawn_usb_handler(
             },
             () = &mut update_sleep => {
                 for device in devices.values_mut() {
+                    if device.usb_session_ended() {
+                        continue;
+                    }
                     let updated = device.update_state().await;
 
                     if let Ok(result) = updated {
@@ -300,33 +286,19 @@ pub async fn spawn_usb_handler(
                 app_sleep.as_mut().reset(tokio::time::Instant::now() + APP_CHECK_INTERVAL);
             },
             Some(serial) = disconnect_receiver.recv() => {
-                info!("[{}] Device Disconnected", serial);
-                devices.remove(&serial);
-
-                // If this device was actively doing a firmware update that's not complete, we should scream
-                // INCREDIBLY loudly (in the logs).. We will keep this device around though, the error will
-                // be handled by the firmware updater, and presented accordingly.
-                if devices_firmware.contains_key(&serial) {
-                    let state = devices_firmware.get(&serial).unwrap();
-                    match state.status.state {
-                        UpdateState::Failed | UpdateState::Pause(_) | UpdateState::Complete => info!("Restarting device after firmware update"),
-                        _ => warn!("DEVICE REMOVED BEFORE UPDATE COMPLETE")
-                    }
+                if devices.remove(&serial).is_some() {
+                    log_disconnect(&serial, devices_firmware.get(&serial));
+                    change_found = true;
                 }
-                change_found = true;
             },
             Some(serial) = event_receiver.recv() => {
-                if let Some(device) = devices.get_mut(&serial) {
-                    let result = device.monitor_inputs().await;
-                    if let Ok(changed) = result {
-                        change_found = changed;
+                for serial in pending_inputs(serial, &mut event_receiver) {
+                    if let Some(device) = devices.get_mut(&serial) {
+                        match device.monitor_inputs().await {
+                            Ok(changed) => change_found |= changed,
+                            Err(error) => warn!("Error Received from {}: {}", device.serial(), error),
+                        }
                     }
-
-                    if let Err(error) = result {
-                        warn!("Error Received from {}: {}", device.serial(), error);
-                    }
-                } else {
-                    warn!("Cannot find registered device with serial: {}", serial);
                 }
             }
             Some(event) = device_state_rx.recv() => {
@@ -625,40 +597,33 @@ pub async fn spawn_usb_handler(
                 }
             },
             Some(path) = file_rx.recv() => {
-                // Notify devices if Samples have changed..
-                if path == PathTypes::Samples {
-                    for device in devices.values_mut() {
-                        let _ = device.validate_sampler().await;
-                    }
-                }
-
                 files = update_files(files, path, &mut file_manager, &settings).await;
                 change_found = true;
             }
         }
 
-        // A failed profile rollback leaves hardware state unknown. Drop the session
-        // before publishing status or handling another command; discovery reloads
-        // the last successfully persisted profiles using a fresh USB session.
-        let recovering: Vec<String> = devices
-            .iter()
-            .filter(|(_, device)| device.needs_profile_recovery())
-            .map(|(serial, _)| serial.clone())
-            .collect();
-        for serial in &recovering {
-            warn!(
-                "[{}] Reinitializing after incomplete profile application",
-                serial
-            );
-            devices.remove(serial);
+        // The Windows event thread can exit without delivering its final notification
+        // (e.g. a full input queue). Check local liveness without issuing USB probes.
+        let mut removed = false;
+        devices.retain(|serial, device| {
+            if device.usb_session_ended() {
+                warn!("[{}] USB session has ended; waiting for reinitialization", serial);
+                log_disconnect(serial, devices_firmware.get(serial));
+            } else if device.needs_profile_recovery() {
+                warn!("[{}] Reinitializing after incomplete profile application", serial);
+            } else {
+                return true;
+            }
+            removed = true;
+            false
+        });
+        if removed {
             change_found = true;
-        }
-        if !recovering.is_empty() {
-            // Consume notifications from closed sessions before discovery can
-            // open another session with the same serial number.
+            // Do not let a queued disconnect remove the next session of the same serial.
             while let Ok(serial) = disconnect_receiver.try_recv() {
-                info!("[{}] Device Disconnected", serial);
-                devices.remove(&serial);
+                if devices.remove(&serial).is_some() {
+                    log_disconnect(&serial, devices_firmware.get(&serial));
+                }
             }
         }
 
@@ -675,21 +640,74 @@ pub async fn spawn_usb_handler(
             )
             .await;
 
-            // Convert them to JSON..
-            let json_old = serde_json::to_value(&daemon_status).unwrap();
-            let json_new = serde_json::to_value(&new_status).unwrap();
-
-            let patch = diff(&json_old, &json_new);
-
-            // Only send a patch if something has changed..
-            if !patch.0.is_empty() {
-                let _ = broadcast_tx.send(PatchEvent { data: patch });
+            // Keep the last serialized snapshot. Re-encoding both sides of every
+            // fader change also re-encodes the entire sample and profile library.
+            match serde_json::to_value(&new_status) {
+                Ok(next) => {
+                    let patch = diff(published.as_ref().unwrap_or(&serde_json::Value::Null), &next);
+                    if !patch.0.is_empty() {
+                        let _ = broadcast_tx.send(PatchEvent { data: patch });
+                    }
+                    published = Some(next);
+                }
+                Err(error) => warn!("Unable to serialize device status: {error}"),
             }
-
-            // Send the patch to the tokio broadcaster, for handling by clients..
             daemon_status = new_status;
         }
     }
+}
+
+fn log_disconnect(serial: &str, update: Option<&FirmwareUpdateState>) {
+    info!("[{}] Device Disconnected", serial);
+    if let Some(update) = update {
+        match update.status.state {
+            UpdateState::Failed | UpdateState::Pause(_) | UpdateState::Complete => {
+                info!("Restarting device after firmware update");
+            }
+            _ => warn!("Device removed before update completed"),
+        }
+    }
+}
+
+fn set_firmware_stage(current: Option<&mut FirmwareStatus>, stage: UpdateState) -> bool {
+    // The device may still be connected after its update entry has been cleared.
+    let Some(status) = current else { return false };
+    status.state = stage;
+    status.progress = 0;
+    true
+}
+
+#[test]
+fn late_firmware_notifications_do_not_recreate_cleared_updates() {
+    assert!(!set_firmware_stage(None, UpdateState::Complete));
+    let mut status = FirmwareStatus { state: UpdateState::Starting, progress: 18, error: None };
+    assert!(set_firmware_stage(Some(&mut status), UpdateState::Manifest));
+    assert_eq!(status.progress, 0);
+    assert_eq!(status.state, UpdateState::Manifest);
+}
+
+// Interrupts carry only a serial, not individual button edges. Each read returns
+// the current hardware snapshot. Never drain notifications arriving during a read.
+fn pending_inputs(first: String, rx: &mut mpsc::Receiver<String>) -> Vec<String> {
+    let mut devices = vec![first];
+    for _ in 0..rx.len() {
+        let Ok(serial) = rx.try_recv() else { break };
+        if !devices.contains(&serial) {
+            devices.push(serial);
+        }
+    }
+    devices
+}
+
+#[test]
+fn queued_input_notifications_collapse_by_device_before_the_next_read() {
+    let (tx, mut rx) = mpsc::channel(16);
+    for serial in ["A", "B", "A", "B", "C", "C"] {
+        tx.try_send(serial.to_owned()).unwrap();
+    }
+    assert_eq!(pending_inputs("A".into(), &mut rx), ["A", "B", "C"]);
+    tx.try_send("A".to_owned()).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "A");
 }
 
 // Dis getting big..
@@ -797,7 +815,7 @@ async fn get_sample_files(
     for (key, value) in file_samples {
         let mut gain = 100;
 
-        if let Some(config_gain) = config_samples.get(&*value) {
+        if let Some(config_gain) = config_samples.get(&key) {
             gain = *config_gain;
         }
 

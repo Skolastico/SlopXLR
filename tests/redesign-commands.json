@@ -493,6 +493,11 @@
     }
   },
   {
+    "Daemon": {
+      "OpenPath": "Backups"
+    }
+  },
+  {
     "Command": [
       "test",
       {
@@ -1257,12 +1262,21 @@
     "Command": [
       "test",
       {
-        "SetSampleStartPercent": [
-          "A",
-          "TopLeft",
-          0,
-          0
-        ]
+        "SetSampleTrim": {
+          "profile": "Default",
+          "bank": "A",
+          "button": "TopLeft",
+          "index": 0,
+          "file": "sound.wav",
+          "previous": [
+            0,
+            100
+          ],
+          "range": [
+            0,
+            100
+          ]
+        }
       }
     ]
   },
@@ -1270,12 +1284,21 @@
     "Command": [
       "test",
       {
-        "SetSampleStopPercent": [
-          "A",
-          "TopLeft",
-          0,
-          0
-        ]
+        "SetSampleTrim": {
+          "profile": "Default",
+          "bank": "A",
+          "button": "TopLeft",
+          "index": 0,
+          "file": "sound.wav",
+          "previous": [
+            0,
+            100
+          ],
+          "range": [
+            0,
+            0
+          ]
+        }
       }
     ]
   },
@@ -1374,6 +1397,176 @@
       "test",
       {
         "SetEchoDelayRight": 0
+      }
+    ]
+  },
+  {
+    "Command": [
+      "test",
+      {
+        "SetEqCurve": {
+          "profile": "Mic",
+          "curve": {
+            "Mini": {
+              "previous": {
+                "frequency": {
+                  "Equalizer90Hz": 90,
+                  "Equalizer250Hz": 250,
+                  "Equalizer500Hz": 500,
+                  "Equalizer1KHz": 1000,
+                  "Equalizer3KHz": 3000,
+                  "Equalizer8KHz": 8000
+                },
+                "gain": {
+                  "Equalizer90Hz": 0,
+                  "Equalizer250Hz": 0,
+                  "Equalizer500Hz": 0,
+                  "Equalizer1KHz": 0,
+                  "Equalizer3KHz": 0,
+                  "Equalizer8KHz": 0
+                }
+              },
+              "value": {
+                "frequency": {
+                  "Equalizer90Hz": 90,
+                  "Equalizer250Hz": 250,
+                  "Equalizer500Hz": 500,
+                  "Equalizer1KHz": 1000,
+                  "Equalizer3KHz": 3000,
+                  "Equalizer8KHz": 8000
+                },
+                "gain": {
+                  "Equalizer90Hz": 0,
+                  "Equalizer250Hz": 3,
+                  "Equalizer500Hz": 0,
+                  "Equalizer1KHz": 0,
+                  "Equalizer3KHz": 0,
+                  "Equalizer8KHz": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "Command": [
+      "test",
+      {
+        "SetEqCurve": {
+          "profile": "Mic",
+          "curve": {
+            "Full": {
+              "previous": {
+                "frequency": {
+                  "Equalizer31Hz": 31.5,
+                  "Equalizer63Hz": 63,
+                  "Equalizer125Hz": 125,
+                  "Equalizer250Hz": 250,
+                  "Equalizer500Hz": 500,
+                  "Equalizer1KHz": 1000,
+                  "Equalizer2KHz": 2000,
+                  "Equalizer4KHz": 4000,
+                  "Equalizer8KHz": 8000,
+                  "Equalizer16KHz": 16000
+                },
+                "gain": {
+                  "Equalizer31Hz": 0,
+                  "Equalizer63Hz": 0,
+                  "Equalizer125Hz": 0,
+                  "Equalizer250Hz": 0,
+                  "Equalizer500Hz": 0,
+                  "Equalizer1KHz": 0,
+                  "Equalizer2KHz": 0,
+                  "Equalizer4KHz": 0,
+                  "Equalizer8KHz": 0,
+                  "Equalizer16KHz": 0
+                }
+              },
+              "value": {
+                "frequency": {
+                  "Equalizer31Hz": 31.5,
+                  "Equalizer63Hz": 63,
+                  "Equalizer125Hz": 125,
+                  "Equalizer250Hz": 250,
+                  "Equalizer500Hz": 500,
+                  "Equalizer1KHz": 1000,
+                  "Equalizer2KHz": 2000,
+                  "Equalizer4KHz": 4000,
+                  "Equalizer8KHz": 8000,
+                  "Equalizer16KHz": 16000
+                },
+                "gain": {
+                  "Equalizer31Hz": 0,
+                  "Equalizer63Hz": 0,
+                  "Equalizer125Hz": 0,
+                  "Equalizer250Hz": 3,
+                  "Equalizer500Hz": 0,
+                  "Equalizer1KHz": 0,
+                  "Equalizer2KHz": 0,
+                  "Equalizer4KHz": 0,
+                  "Equalizer8KHz": 0,
+                  "Equalizer16KHz": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "Command": [
+      "test",
+      {
+        "SetEqBand": {
+          "profile": "Mic",
+          "band": {
+            "Mini": "Equalizer250Hz"
+          },
+          "previous": [
+            250,
+            0
+          ],
+          "value": [
+            220,
+            3
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "Command": [
+      "test",
+      {
+        "SetEqBand": {
+          "profile": "Mic",
+          "band": {
+            "Full": "Equalizer250Hz"
+          },
+          "previous": [
+            250,
+            0
+          ],
+          "value": [
+            220,
+            3
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "Command": [
+      "test",
+      {
+        "RecoverProfileCopy": {
+          "profile": "Default",
+          "copy": "Recovered",
+          "microphone": false
+        }
       }
     ]
   },

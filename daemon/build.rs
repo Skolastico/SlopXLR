@@ -11,6 +11,11 @@ use windres::Build;
 include!("src/cli.rs");
 
 fn main() -> Result<(), Error> {
+    // include_dir embeds the UI at compile time. Asset-only edits must also
+    // rebuild the daemon when the resource compiler sets explicit inputs.
+    println!("cargo:rerun-if-changed=web-content");
+    println!("cargo:rerun-if-changed=src/cli.rs");
+
     #[cfg(target_os = "windows")]
     {
         Build::new().compile("resources/goxlr-daemon.rc").unwrap();

@@ -23,10 +23,17 @@ const FAIL_BACK_FULL_FIRMWARE: &str = "GoXLR_firmware.bin";
 const FAIL_BACK_MINI_FIRMWARE: &str = "GoXLR_MINI_firmware.bin";
 
 #[derive(Clone)]
+pub enum FirmwareInput {
+    Path(PathBuf),
+    // Keep an uploaded file alive until the last worker or paused update releases it.
+    Upload(std::sync::Arc<tempfile::TempPath>),
+}
+
+#[derive(Clone)]
 pub struct FirmwareUpdateSettings {
     pub sender: Sender,
     pub device: FirmwareUpdateDevice,
-    pub file: Option<PathBuf>,
+    pub file: Option<FirmwareInput>,
     pub force: bool,
 }
 
@@ -51,7 +58,8 @@ pub async fn start_firmware_update(settings: FirmwareUpdateSettings) {
     // First thing we need to do, is grab and validate the file..
     let file_info = match &settings.file {
         None => download_firmware(&device, sender.clone()).await,
-        Some(path) => check_firmware(path),
+        Some(FirmwareInput::Path(path)) => check_firmware(path),
+        Some(FirmwareInput::Upload(path)) => check_firmware(&path.to_path_buf()),
     };
 
     let file_info = match file_info {

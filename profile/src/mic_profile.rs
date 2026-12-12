@@ -6,12 +6,9 @@ use crate::microphone::mic_setup::MicSetup;
 use crate::microphone::ui_setup::UiSetup;
 use crate::profile::wrap_start_event;
 use anyhow::{Result, anyhow, bail};
-use log::{debug, warn};
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, Event};
 use quick_xml::{Reader, Writer};
 use std::collections::HashMap;
-use std::fs;
-use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::os::raw::c_float;
 use std::path::Path;
@@ -140,32 +137,7 @@ impl MicProfileSettings {
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        let mut tmp_file_name = path.as_ref().to_path_buf();
-        tmp_file_name.set_extension("tmp");
-        if tmp_file_name.exists() {
-            debug!("Temporary file already exists? Removing.");
-            fs::remove_file(&tmp_file_name)?;
-        }
-
-        debug!("Creating Temporary Save File: {:?}", tmp_file_name);
-        let temp_file = File::create(&tmp_file_name)?;
-        self.write_to(&temp_file)?;
-
-        // Sync the write to disk..
-        temp_file.sync_all()?;
-
-        debug!("Save Complete and synced, renaming to {:?}", path.as_ref());
-        if path.as_ref().exists() {
-            debug!("Target mic profile exists, removing..");
-            fs::remove_file(&path).unwrap_or_else(|e| {
-                warn!("Error Removing File: {}", e);
-            });
-        }
-        debug!("Renaming {:?} to {:?}", tmp_file_name, path.as_ref());
-        fs::rename(tmp_file_name, path)?;
-
-        // Ok, we're done.
-        Ok(())
+        crate::storage::replace(path.as_ref(), |file| self.write_to(file))
     }
 
     pub fn write_to<W: Write>(&self, sink: W) -> Result<()> {

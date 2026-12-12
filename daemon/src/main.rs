@@ -51,6 +51,7 @@ mod mic_profile;
 mod platform;
 mod primary_worker;
 mod profile;
+mod profile_history;
 mod servers;
 mod settings;
 mod shutdown;
@@ -253,7 +254,7 @@ async fn run_utility() -> Result<()> {
         OVERRIDE_SAMPLER_OUTPUT.lock().unwrap().replace(device);
     }
 
-    info!("Starting GoXLR Daemon v{}", VERSION);
+    info!("Starting GoXLR Daemon v{} | {}", VERSION, chrono::Local::now().format("%Y-%m-%d"));
     info!("System Locale: {}", *SYSTEM_LOCALE);
 
     // Before we do anything, perform platform pre-flight to make

@@ -1,3 +1,4 @@
+use crate::firmware::firmware_update::FirmwareInput;
 use crate::primary_worker::{DeviceCommand, DeviceSender};
 use anyhow::{Context, Result, anyhow};
 use goxlr_ipc::{DaemonRequest, DaemonResponse};
@@ -64,7 +65,7 @@ pub async fn handle_packet(
         DaemonRequest::RunFirmwareUpdate(serial, path, force) => {
             let (tx, rx) = oneshot::channel();
             usb_tx
-                .send(DeviceCommand::RunFirmwareUpdate(serial, path, force, tx))
+                .send(DeviceCommand::RunFirmwareUpdate(serial, path.map(FirmwareInput::Path), force, tx))
                 .await
                 .map_err(anyhow::Error::msg)?;
             rx.await

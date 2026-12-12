@@ -18,6 +18,8 @@ use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 use strum::IntoEnumIterator;
 
+mod curve;
+
 pub const DEFAULT_MIC_PROFILE_NAME: &str = "DEFAULT";
 const DEFAULT_MIC_PROFILE: &[u8] = include_bytes!("../profiles/DEFAULT.goxlrMicProfile");
 
@@ -518,7 +520,7 @@ impl MicProfileAdapter {
     ) -> Result<MicrophoneParamKey> {
         match freq {
             MiniEqFrequencies::Equalizer90Hz => {
-                let max = self.profile.equalizer_mini().eq_1k_freq();
+                let max = self.profile.equalizer_mini().eq_250h_freq();
                 if value > max {
                     bail!("90Hz Frequency should be below 250Hz ({}) Frequency", max);
                 }
@@ -582,7 +584,7 @@ impl MicProfileAdapter {
                 Ok(MicrophoneParamKey::Equalizer3KHzFrequency)
             }
             MiniEqFrequencies::Equalizer8KHz => {
-                let min = self.profile.equalizer_mini().eq_250h_freq();
+                let min = self.profile.equalizer_mini().eq_3k_freq();
                 if value < min {
                     bail!("8K Frequency should be above 3KHz ({}) Frequency", min,);
                 }

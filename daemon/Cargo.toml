@@ -13,6 +13,8 @@ repository.workspace = true
 tts = ["dep:tts"]
 
 [dependencies]
+same-file = "1.0.6"
+tempfile = "3.23.0"
 goxlr-usb = { path = "../usb" }
 goxlr-ipc = { path = "../ipc" }
 goxlr-types = { path = "../types" }

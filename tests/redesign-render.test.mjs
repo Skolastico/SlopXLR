@@ -16,3 +16,45 @@ test('sample actions reveal the physical destination and actual audio list safel
 test('saved sampler associations distinguish play and stop across pages and exclude other slots',()=>{fixture();ui.savedLayer.pages[0].actions[0]={kind:'play_sample',bank:'A',button:'TopLeft'};ui.savedLayer.pages[1].actions[4]={kind:'stop_sample',bank:'A',button:'TopLeft'};ui.layer.pages[0].actions[2]={kind:'play_sample',bank:'A',button:'TopLeft'};const html=sampleAssignments(ui.savedLayer,'A','TopLeft');assert(html.includes('Botão A'));assert(html.includes('Bleep'));assert(html.includes('Página 2'));assert(html.includes('Reproduzir'));assert(html.includes('Parar'));assert(!html.includes('Botão C'));assert(sampleAssignments(ui.savedLayer,'B','TopLeft').includes('Sem botão físico associado'));});
 test('partial read failures preserve drafts and do not mask the successful area',()=>{fixture();ui.layer.pages[0].name='Rascunho';ui.apps[0].name='Editado';const layer=structuredClone(ui.layer),apps=structuredClone(ui.apps);applyAuxiliary([{status:'rejected',reason:new Error('<USB>')},{status:'fulfilled',value:{applications:[],runtime:{active:false}}}]);assert.deepEqual(ui.layer,layer);assert.deepEqual(ui.apps,apps);assert.equal(ui.actionsError,'<USB>');assert.equal(ui.appsError,'');assert(renderControls().includes('&lt;USB&gt;'));assert.match(renderControls(),/data-save="actions" disabled/);applyAuxiliary([{status:'fulfilled',value:ui.savedLayer},{status:'rejected',reason:new Error('Aplicações indisponíveis')}]);assert.equal(ui.actionsError,'');assert.equal(ui.appsError,'Aplicações indisponíveis');assert.deepEqual(ui.layer,layer);assert.deepEqual(ui.apps,apps);applyAuxiliary([{status:'fulfilled',value:ui.savedLayer},{status:'fulfilled',value:{applications:ui.savedApps}}]);assert.equal(ui.appsError,'');});
 test('service failures and missing hardware have distinct recovery instructions',()=>{fixture();ui.serviceError='<timeout>';assert(renderDisconnected().includes('contactar o serviço'));assert(renderDisconnected().includes('&lt;timeout&gt;'));ui.serviceError='';assert(renderDisconnected().includes('cabo USB'));assert(!renderDisconnected().includes('Abre o GoXLR Personalizado'));});
+
+import {renderDiagnostics} from '../daemon/web-content/redesign/app.mjs';
+test('diagnostics distinguish missing logs from a clean session and escape driver events',()=>{
+ fixture();
+ ui.page='diagnostics';
+ ui.diagnostics={log_available:false};
+ assert.match(renderDiagnostics(),/indisponível/);
+ ui.diagnostics={log_available:true,session_start:'12:00:00',disconnects:1,usb_errors:3,
+  last_usb_issue:{},recovery:{},recovery_seconds:0,events:[{time:'12:01:00',message:'<input>',kind:'issue'}]};
+ const html=renderDiagnostics();
+ assert.match(html,/&lt;input&gt;/);
+ assert.match(html,/0 s/);
+ assert.match(html,/Desconexões/);
+});
+
+test('diagnostics show the previous sessions and measured USB latency independently',()=>{
+ ui.diagnostics={log_available:false,latency:{samples:256,total:400,failed:1,p95_ms:4.2,max_ms:55},
+   previous_sessions:[{start:'<last>',disconnects:2,usb_errors:4}]};
+ const html=renderDiagnostics();
+ assert.match(html,/P95/);
+ assert.match(html,/4[.,]2 ms/);
+ assert.match(html,/55 ms/);
+ assert.match(html,/&lt;last&gt;/);
+ assert.doesNotMatch(html,/<last>/);
+});
+
+test('physical strips follow reassigned channels and leave a single slider per input and output',()=>{
+ const m=fixture();
+ m.fader_status.A.channel='Headphones';
+ m.fader_status.A.mute_state='MutedToX';
+ m.fader_status.C.channel='Game';
+ const html=renderMixer();
+ assert.equal((html.match(/data-volume=/g)||[]).length,8);
+ assert.equal((html.match(/data-output=/g)||[]).length,3);
+ assert.equal((html.match(/data-mute=/g)||[]).length,4);
+ assert.match(html,/data-mute="A" aria-pressed="true"/);
+ assert.equal((html.match(/id="out-Headphones"/g)||[]).length,1);
+ assert.equal((html.match(/id="vol-Mic"/g)||[]).length,1);
+ assert.ok(html.indexOf('id="out-Headphones"')<html.indexOf('data-mute="A"'));
+ assert.ok(html.indexOf('id="vol-Game"')<html.indexOf('data-mute="C"'));
+ assert.ok(html.indexOf('id="vol-Mic"')>html.indexOf('data-mute="D"'));
+});

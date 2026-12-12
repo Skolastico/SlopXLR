@@ -2046,6 +2046,7 @@ dependencies = [
  "reqwest",
  "ritelinked",
  "rust-ini",
+ "same-file",
  "serde",
  "serde_json",
  "shell-words",
@@ -2053,6 +2054,7 @@ dependencies = [
  "strum",
  "sys-locale",
  "sysinfo",
+ "tempfile",
  "tokio",
  "tts",
  "which 8.0.0",
@@ -2129,6 +2131,7 @@ dependencies = [
  "quick-xml",
  "ritelinked",
  "strum",
+ "tempfile",
  "thiserror 2.0.17",
  "zip",
 ]

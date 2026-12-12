@@ -1,3 +1,4 @@
+import {eqCommand,curveCommand} from '../daemon/web-content/redesign/equalizer.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
@@ -24,7 +25,14 @@ function packets(html){const results=[];for(const match of html.matchAll(/<(inpu
  const selected=/<option value="([^"]*)" selected/.exec(body)||/<option value="([^"]*)"/.exec(body),value=selected?decode(selected[1]):decode(/value="([^"]*)"/.exec(attrs)?.[1]||'');
  const command=substitute(JSON.parse(decode(cmd[2])),value);if(attrs.includes('data-reverb-decay'))command.SetReverbDecay=10;results.push(cmd[1]==='daemon'?{Daemon:command}:{Command:['test',command]});
  }for(const match of html.matchAll(/data-colour-command="([^"]+)"/g)){const {command,args}=JSON.parse(decode(match[1]));results.push({Command:['test',{[command]:args}]});}return results;}
-export function contract(){const all=[];for(const type of ['Mini','Full']){const m=device(type);all.push(...packets([micDetails(m),micProcessing(m,'gate'),micProcessing(m,'compressor'),micView(m,'gate','NoiseGate','Vista do gate'),micView(m,'compressor','Compressor','Vista do compressor'),micView(m,'equaliser','Equaliser','Vista do EQ'),submix(m),physicalControls(m,files),lightingDetails(m),effects(m,files),sampler(m,files),deviceSettings(m),systemSettings(config),profiles(m,files),firmware(m,{config,firmware:{}},'test')].join('')));if(m.effects){m.effects.current.echo.style='ClassicSlap';all.push(...packets(effects(m,files)));}}all.push({Command:['test',{SaveProfile:[]}]},{Command:['test',{SaveMicProfile:[]}]},{RunFirmwareUpdate:['test',null,false]},{RunFirmwareUpdate:['test','test.bin',false]},{ContinueFirmwareUpdate:'test'},{ClearFirmwareState:'test'},...['Profile','MicProfile'].flatMap(k=>[{Command:['test',{['New'+k]:'Test'}]},{Command:['test',{['Save'+k+'As']:'Test'}]}]),...['Shutdown','Sleep','Wake'].map(k=>({Command:['test',{['Set'+k+'Commands']:[]}]})));return [...new Map(all.map(p=>[JSON.stringify(p),p])).values()];}
+export function contract(){const all=[];for(const type of ['Mini','Full']){const m=device(type);all.push(...packets([micDetails(m),micProcessing(m,'gate'),micProcessing(m,'compressor'),micView(m,'gate','NoiseGate','Vista do gate'),micView(m,'compressor','Compressor','Vista do compressor'),micView(m,'equaliser','Equaliser','Vista do EQ'),submix(m),physicalControls(m,files),lightingDetails(m),effects(m,files),sampler(m,files),deviceSettings(m),systemSettings(config),profiles(m,files),firmware(m,{config,firmware:{}},'test')].join('')));if(m.effects){m.effects.current.echo.style='ClassicSlap';all.push(...packets(effects(m,files)));}}for(const mini of [true,false]){
+ const mic=device(mini?'Mini':'Full').mic_status;
+ const previous=mini?mic.equaliser_mini:mic.equaliser;
+ const value=structuredClone(previous);
+ value.gain.Equalizer250Hz=3;
+ all.push({Command:['test',curveCommand(mini,'Mic',previous,value)]});
+}
+all.push(...[true,false].map(mini=>({Command:['test',eqCommand(mini,'Mic','Equalizer250Hz',[250,0],[220,3])]})),{Command:['test',{RecoverProfileCopy:{profile:'Default',copy:'Recovered',microphone:false}}]},{Command:['test',{SaveProfile:[]}]},{Command:['test',{SaveMicProfile:[]}]},{RunFirmwareUpdate:['test',null,false]},{RunFirmwareUpdate:['test','test.bin',false]},{ContinueFirmwareUpdate:'test'},{ClearFirmwareState:'test'},...['Profile','MicProfile'].flatMap(k=>[{Command:['test',{['New'+k]:'Test'}]},{Command:['test',{['Save'+k+'As']:'Test'}]}]),...['Shutdown','Sleep','Wake'].map(k=>({Command:['test',{['Set'+k+'Commands']:[]}]})));return [...new Map(all.map(p=>[JSON.stringify(p),p])).values()];}
 const contractPath=fileURLToPath(new URL('./redesign-commands.json',import.meta.url));
 if(process.argv.includes('--write-contract'))writeFileSync(contractPath,JSON.stringify(contract(),null,2)+'\n');
 test('migrated IPC contract remains synchronized with rendered controls',()=>assert.deepEqual(JSON.parse(readFileSync(contractPath)),contract()));

@@ -40,6 +40,75 @@ fn profile_file_operations_cannot_escape_the_library() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn full_curve_moves_neighbours_together_and_reverts_failed_writes() -> Result<()> {
+    use goxlr_ipc::EqCurve;
+    use goxlr_types::EqFrequencies::*;
+    let mut mic = MicProfileAdapter::default();
+    let name = mic.name().to_owned();
+    let profile = ProfileAdapter::default();
+    let state = Arc::new(Mutex::new(SimulatedUsb { connected: true, ..Default::default() }));
+    let mut usb = SimulatedDevice(state.clone());
+    let original = mic.equalizer_ipc();
+    let mut target = original.clone();
+    target.frequency.insert(Equalizer31Hz, 80.0);
+    target.frequency.insert(Equalizer63Hz, 100.0);
+    target.gain.insert(Equalizer16KHz, -4);
+    let curve = EqCurve::Full { previous: original.clone(), value: target.clone() };
+    mic.apply_curve(&name, DeviceType::Full, curve.clone(), &profile, &mut usb)?;
+    assert_eq!(mic.equalizer_ipc(), target);
+    assert!(mic.apply_curve(&name, DeviceType::Full, curve, &profile, &mut usb).is_err());
+    {
+        let mut s = state.lock().unwrap();
+        assert_eq!(s.requests.len(), 1);
+        assert_eq!(s.requests[0].0, Command::SetEffectParameters);
+        assert_eq!(s.requests[0].1.len(), 160);
+        s.fail = Some(Command::SetEffectParameters);
+        s.failures_left = 1;
+    }
+    let undo = EqCurve::Full { previous: target.clone(), value: original.clone() };
+    assert!(mic.apply_curve(&name, DeviceType::Full, undo.clone(), &profile, &mut usb).is_err());
+    assert_eq!(mic.equalizer_ipc(), target);
+    mic.apply_curve(&name, DeviceType::Full, undo, &profile, &mut usb)?;
+    assert_eq!(mic.equalizer_ipc(), original);
+    Ok(())
+}
+
+#[test]
+fn mini_curve_validates_the_entire_edit_before_one_usb_request() -> Result<()> {
+    use goxlr_ipc::EqCurve;
+    use goxlr_types::MiniEqFrequencies::*;
+    let mut mic = MicProfileAdapter::default();
+    let name = mic.name().to_owned();
+    let profile = ProfileAdapter::default();
+    let state = Arc::new(Mutex::new(SimulatedUsb { connected: true, ..Default::default() }));
+    let mut usb = SimulatedDevice(state.clone());
+    let old = mic.equalizer_mini_ipc();
+    let curve = |value| EqCurve::Mini { previous: old.clone(), value };
+    let mut target = old.clone();
+    target.frequency.insert(Equalizer250Hz, 196.3);
+    target.gain.insert(Equalizer90Hz, 2);
+    let mut invalid = target.clone();
+    invalid.gain.insert(Equalizer8KHz, 10);
+    let mut missing = target.clone();
+    missing.frequency.remove(&Equalizer8KHz);
+    for (profile_name, model, value) in [
+        ("other", DeviceType::Mini, target.clone()), (&name, DeviceType::Full, target.clone()),
+        (&name, DeviceType::Mini, invalid), (&name, DeviceType::Mini, missing),
+    ] {
+        assert!(mic.apply_curve(profile_name, model, curve(value), &profile, &mut usb).is_err());
+        assert_eq!(mic.equalizer_mini_ipc(), old);
+    }
+    assert!(state.lock().unwrap().requests.is_empty());
+    mic.apply_curve(&name, DeviceType::Mini, curve(target.clone()), &profile, &mut usb)?;
+    assert_eq!(mic.equalizer_mini_ipc(), target);
+    let s = state.lock().unwrap();
+    assert_eq!(s.requests.len(), 1);
+    assert_eq!(s.requests[0].0, Command::SetMicrophoneParameters);
+    assert_eq!(s.requests[0].1.len(), 96);
+    Ok(())
+}
+
 #[derive(Default)]
 struct SimulatedUsb {
     connected: bool,
@@ -89,6 +158,9 @@ impl AttachGoXLR for SimulatedDevice {
     }
     fn set_unique_identifier(&mut self, _: String) {}
     fn set_is_polling(&mut self, _: bool) {}
+    fn session_ended(&self) -> bool {
+        !self.0.lock().unwrap().connected
+    }
     fn is_connected(&mut self) -> bool {
         self.0.lock().unwrap().connected
     }
@@ -239,6 +311,29 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
             if !microphone && failures == 0 {
                 assert!(device.execute_button_action(ButtonAction::PlaySample { bank: SampleBank::C, button: SampleButtons::BottomRight }).await.is_err());
                 assert!(device.perform_command(GoXLRCommand::PlayNextSample(SampleBank::C, SampleButtons::BottomRight)).await.is_err());
+                let band = goxlr_types::MiniEqFrequencies::Equalizer250Hz;
+                let original = (device.mic_profile.get_mini_eq_freq(band), device.mic_profile.get_mini_eq_gain(band));
+                let edit = |previous, value| GoXLRCommand::SetEqBand {
+                    profile: "PreviousMic".into(), band: goxlr_ipc::EqBand::Mini(band), previous, value,
+                };
+                let before = usb.lock().unwrap().requests.len();
+                assert!(device.perform_command(edit(original, (230.0, 10))).await.is_err());
+                assert!(device.perform_command(edit(original, (350.0, 1))).await.is_err());
+                device.perform_command(edit(original, (220.5, 3))).await?;
+                assert!(device.perform_command(edit(original, (215.0, 2))).await.is_err());
+                {
+                    let mut state = usb.lock().unwrap();
+                    assert_eq!(state.requests.len(), before + 1);
+                    let (kind, body) = state.requests.last().unwrap();
+                    assert_eq!(*kind, Command::SetMicrophoneParameters);
+                    assert_eq!(body.len(), 16);
+                    state.fail = Some(Command::SetMicrophoneParameters);
+                    state.failures_left = 1;
+                }
+                assert!(device.perform_command(edit((220.5, 3), original)).await.is_err());
+                assert_eq!(device.mic_profile.get_mini_eq_gain(band), 3);
+                assert_eq!(device.mic_profile.get_mini_eq_freq(band), 220.5);
+                device.perform_command(edit((220.5, 3), original)).await?;
                 let old_hold = device.hold_time;
                 let old_commands = settings.get_device_shutdown_commands("TEST").await;
                 std::fs::create_dir(path.with_extension("tmp"))?;
@@ -263,7 +358,35 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
                 device.update_state().await?;
                 assert!(!device.audio_handler.as_ref().unwrap().is_calculating());
                 assert_eq!(device.profile.get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0)?.name, "pending.wav");
+                let trim = |profile: &str, range| GoXLRCommand::SetSampleTrim {
+                    profile: profile.into(), bank: SampleBank::A, button: SampleButtons::TopLeft,
+                    index: 0, file: "pending.wav".into(), previous: [0.0, 100.0], range,
+                };
+                assert!(device.perform_command(trim("Next", [80.0, 90.0])).await.is_err());
+                assert!(device.perform_command(trim("Previous", [80.0, 10.0])).await.is_err());
+                device.perform_command(trim("Previous", [80.0, 90.0])).await?;
+                assert!(device.perform_command(trim("Previous", [10.0, 20.0])).await.is_err());
+                let track = device.profile.get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0)?;
+                assert_eq!((track.start_pct, track.stop_pct), (Some(80.0), Some(90.0)));
+                std::fs::rename(&wav, directory.join("hidden.wav"))?;
                 device.perform_command(GoXLRCommand::SaveProfile()).await?;
+                device.perform_command(GoXLRCommand::LoadProfile("Previous".into(), false)).await?;
+                assert!(device.perform_command(GoXLRCommand::PlaySampleByIndex(SampleBank::A, SampleButtons::TopLeft, 0)).await.is_err());
+                assert_eq!(device.profile.get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0)?.name, "pending.wav");
+                std::fs::rename(directory.join("hidden.wav"), &wav)?;
+                let recover = GoXLRCommand::RecoverProfileCopy {
+                    profile: "Previous".into(), copy: "Recovered".into(), microphone: false,
+                };
+                device.perform_command(recover.clone()).await?;
+                assert!(device.perform_command(recover).await.is_err());
+                assert_eq!(device.profile.name(), "Previous");
+                assert!(ProfileAdapter::from_named("Recovered".into(), &directory)?
+                    .get_track_by_index(SampleBank::A, SampleButtons::TopLeft, 0).is_err());
+                #[cfg(windows)]
+                {
+                    assert!(device.perform_command(GoXLRCommand::DeleteProfile("PREVIOUS".into())).await.is_err());
+                    assert!(device.perform_command(GoXLRCommand::DeleteMicProfile("previousmic".into())).await.is_err());
+                }
             }
             {
                 let mut state = usb.lock().unwrap();
@@ -309,6 +432,7 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
                 }
             );
             assert_eq!(device.needs_profile_recovery(), disconnect || failures == 2);
+            assert_eq!(device.usb_session_ended(), disconnect);
             let saved = SettingsHandle::load(path.clone()).await?;
             assert_eq!(
                 saved.get_device_profile_name("TEST").await.as_deref(),
@@ -342,7 +466,8 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
             }
         }
     }
-    // No recursive deletion: this fixture contains only the files created above.
+    std::fs::remove_dir_all(directory.join("history"))?;
+    // Only the files created by this fixture remain.
     for entry in std::fs::read_dir(&directory)? {
         std::fs::remove_file(entry?.path())?;
     }

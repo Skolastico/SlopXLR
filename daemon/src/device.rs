@@ -276,6 +276,10 @@ impl<'a> Device<'a> {
         &self.hardware.serial_number
     }
 
+    pub fn usb_session_ended(&self) -> bool {
+        self.goxlr.session_ended()
+    }
+
     pub fn needs_profile_recovery(&self) -> bool {
         self.profile_recovery_needed
     }
@@ -521,6 +525,7 @@ impl<'a> Device<'a> {
                 | GoXLRCommand::LoadProfile(_, true)
                 | GoXLRCommand::SaveProfile()
                 | GoXLRCommand::SaveProfileAs(_)
+                | GoXLRCommand::RecoverProfileCopy { .. }
                 // Mic Profile Related Commands
                 | GoXLRCommand::NewMicProfile(_)
                 | GoXLRCommand::LoadMicProfile(_, true)
@@ -532,17 +537,14 @@ impl<'a> Device<'a> {
                 | GoXLRCommand::SetMonitorWithFx(_)
                 | GoXLRCommand::SetSamplerResetOnClear(_)
                 | GoXLRCommand::SetLockFaders(_)
-                => {
-                    if !avoid_write {
-                        let _ = self.perform_command(command).await;
-                    } else {
-                        warn!("Unable to Execute, command writes to the disk.");
-                    }
+                if avoid_write => {
+                    warn!("Skipping automatic command that writes to disk.");
+                    continue;
                 }
-
-                _ => {
-                    let _ = self.perform_command(command).await;
-                }
+                _ => {}
+            }
+            if let Err(error) = self.perform_command(command).await {
+                warn!("Automatic command failed: {error:#}");
             }
         }
     }
@@ -2016,26 +2018,6 @@ impl<'a> Device<'a> {
         Ok(())
     }
 
-    pub async fn validate_sampler(&mut self) -> Result<()> {
-        let sample_path = self.settings.get_samples_directory().await;
-        for bank in SampleBank::iter() {
-            for button in SampleButtons::iter() {
-                let tracks = self.profile.get_sample_bank(bank, button);
-                tracks.retain(|track| {
-                    let file = PathBuf::from(track.track.clone());
-
-                    // Simply, if this returns None, the file isn't present.
-                    find_file_in_path(sample_path.clone(), file).is_some()
-                });
-            }
-        }
-
-        // Because we may have removed the 'last' sample on a button, we need to refresh
-        // the states to make sure everything is correctly updated.
-        self.load_colour_map().await?;
-        self.update_button_states()
-    }
-
     async fn handle_sample_button_down(&mut self, button: SampleButtons) -> Result<()> {
         debug!(
             "Handling Sample Button, clear state: {}",
@@ -2311,7 +2293,7 @@ impl<'a> Device<'a> {
         if let Some(file) = find_file_in_path(sample_path, part) {
             return Ok(file);
         }
-        bail!("Sample Not Found");
+        bail!("Áudio indisponível. Verifica a pasta de áudios. A associação foi conservada.");
     }
 
     async fn sync_sample_lighting(&mut self) -> Result<bool> {
@@ -2700,7 +2682,9 @@ impl<'a> Device<'a> {
         }
         // Hardware/profile edits must first relinquish the temporary channels.
         // Application session commands use their separate HTTP endpoints.
-        if self.application_control.hardware_faders.is_some() {
+        if self.application_control.hardware_faders.is_some()
+            && !matches!(command, GoXLRCommand::RecoverProfileCopy { .. })
+        {
             self.exit_application_mode().await?;
         }
         match command {
@@ -2840,6 +2824,18 @@ impl<'a> Device<'a> {
             },
 
             // Equaliser
+            GoXLRCommand::SetEqCurve { profile, curve } => {
+                self.mic_profile.apply_curve(
+                    &profile,
+                    self.hardware.device_type,
+                    *curve,
+                    &self.profile,
+                    self.goxlr.as_mut(),
+                )?;
+            }
+            GoXLRCommand::SetEqBand { profile, band, previous, value } => {
+                self.set_eq_band(&profile, band, previous, value)?;
+            }
             GoXLRCommand::SetEqMiniGain(gain, value) => {
                 let param = self.mic_profile.set_mini_eq_gain(gain, value)?;
                 self.apply_mic_params(HashSet::from([param]))?;
@@ -3445,6 +3441,12 @@ impl<'a> Device<'a> {
                 // Update the lighting..
                 if self.hardware.device_type == DeviceType::Full { self.load_colour_map().await?; }
             }
+            GoXLRCommand::SetSampleTrim { profile, bank, button, index, file, previous, range } => {
+                if self.profile.name() != profile {
+                    bail!("O perfil mudou. Volta a abrir o corte.");
+                }
+                self.profile.set_sample_trim(bank, button, index, &file, previous, range)?;
+            }
             GoXLRCommand::SetSampleStartPercent(bank, button, index, percent) => {
                 self.profile
                     .set_sample_start_pct(bank, button, index, percent)?;
@@ -3500,6 +3502,16 @@ impl<'a> Device<'a> {
             }
 
             // Profiles
+            GoXLRCommand::RecoverProfileCopy { profile, copy, microphone } => {
+                let library = if microphone {
+                    self.settings.get_mic_profile_directory().await
+                } else {
+                    self.settings.get_profile_directory().await
+                };
+                crate::profile_history::recover_copy(
+                    &library, &self.settings.get_backup_directory().await, &profile, &copy, microphone,
+                )?;
+            }
             GoXLRCommand::NewProfile(profile_name) => {
                 let profile_directory = self.settings.get_profile_directory().await;
 
@@ -3586,6 +3598,11 @@ impl<'a> Device<'a> {
             }
             GoXLRCommand::SaveProfile() => {
                 let profile_directory = self.settings.get_profile_directory().await;
+                if let Err(error) = crate::profile_history::snapshot(
+                    &profile_directory, &self.settings.get_backup_directory().await, self.profile.name(), "goxlr",
+                ) {
+                    warn!("Unable to archive previous profile: {error:#}");
+                }
                 self.profile.save(&profile_directory, true)?;
             }
             GoXLRCommand::SaveProfileAs(profile_name) => {
@@ -3603,11 +3620,8 @@ impl<'a> Device<'a> {
                 self.settings.save().await?;
             }
             GoXLRCommand::DeleteProfile(name) => {
-                if self.profile.name() == name {
-                    bail!("Unable to Remove Active Profile!");
-                }
-
                 let profiles = self.settings.get_profile_directory().await;
+                crate::files::protect_active_profile(&profiles, self.profile.name(), &name, "goxlr")?;
                 let backups = self.settings.get_backup_directory().await;
                 self.profile.delete_profile(name.clone(), &profiles)?;
                 self.profile.delete_profile(name.clone(), &backups)?;
@@ -3695,6 +3709,11 @@ impl<'a> Device<'a> {
             }
             GoXLRCommand::SaveMicProfile() => {
                 let mic_profile_directory = self.settings.get_mic_profile_directory().await;
+                if let Err(error) = crate::profile_history::snapshot(
+                    &mic_profile_directory, &self.settings.get_backup_directory().await, self.mic_profile.name(), "goxlrMicProfile",
+                ) {
+                    warn!("Unable to archive previous profile: {error:#}");
+                }
                 self.mic_profile.save(&mic_profile_directory, true)?;
             }
             GoXLRCommand::SaveMicProfileAs(name) => {
@@ -3711,11 +3730,8 @@ impl<'a> Device<'a> {
                 self.settings.save().await?;
             }
             GoXLRCommand::DeleteMicProfile(profile_name) => {
-                if self.mic_profile.name() == profile_name {
-                    bail!("Unable to Remove Active Profile!");
-                }
-
                 let profile_directory = self.settings.get_mic_profile_directory().await;
+                crate::files::protect_active_profile(&profile_directory, self.mic_profile.name(), &profile_name, "goxlrMicProfile")?;
                 self.mic_profile
                     .delete_profile(profile_name.clone(), &profile_directory)?;
             }
@@ -4664,10 +4680,7 @@ impl<'a> Device<'a> {
         debug!("Applying Voice FX");
         self.apply_voice_fx()?;
 
-        // Drop this to the end so it doesn't directly interfere with profile loading..
-        debug!("Validating Sampler Configuration..");
-        self.validate_sampler().await?;
-
+        // Resolve files at playback. A temporarily missing library must not change the profile.
         Ok(())
     }
 
@@ -4721,6 +4734,52 @@ impl<'a> Device<'a> {
 
     /// Applies a Set of Microphone Parameters based on input, designed this way
     /// so that commands and other abstract entities can apply a subset of params
+    // A drag is one hardware request. Reject stale edits before touching either setting.
+    fn set_eq_band(
+        &mut self,
+        profile: &str,
+        band: goxlr_ipc::EqBand,
+        previous: (f32, i8),
+        (hz, gain): (f32, i8),
+    ) -> Result<()> {
+        use goxlr_ipc::EqBand;
+        let mic = &mut self.mic_profile;
+        let current = match band {
+            EqBand::Mini(id) if self.hardware.device_type == DeviceType::Mini => {
+                (mic.get_mini_eq_freq(id), mic.get_mini_eq_gain(id))
+            }
+            EqBand::Full(id) if self.hardware.device_type == DeviceType::Full => {
+                (mic.get_eq_freq(id), mic.get_eq_gain(id))
+            }
+            _ => bail!("Banda incompatível com este dispositivo."),
+        };
+        if mic.name() != profile || current != previous {
+            bail!("O perfil ou a banda mudou. Volta a ajustar o ponto.");
+        }
+        goxlr_profile_loader::microphone::equalizer::validate_gain(gain)?;
+        match band {
+            EqBand::Mini(id) => {
+                let freq = mic.set_mini_eq_freq(id, hz)?;
+                let level = mic.set_mini_eq_gain(id, gain)?;
+                if let Err(error) = self.apply_mic_params(HashSet::from([freq, level])) {
+                    self.mic_profile.set_mini_eq_freq(id, previous.0)?;
+                    self.mic_profile.set_mini_eq_gain(id, previous.1)?;
+                    return Err(error);
+                }
+            }
+            EqBand::Full(id) => {
+                let freq = mic.set_eq_freq(id, hz)?;
+                let level = mic.set_eq_gain(id, gain)?;
+                if let Err(error) = self.apply_effects(LinkedHashSet::from_iter([freq, level])) {
+                    self.mic_profile.set_eq_freq(id, previous.0)?;
+                    self.mic_profile.set_eq_gain(id, previous.1)?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_mic_params(&mut self, params: HashSet<MicrophoneParamKey>) -> Result<()> {
         let mut vec = Vec::new();
         for param in params {

@@ -1866,18 +1866,6 @@ impl ProfileAdapter {
             .set_state_on(state)
     }
 
-    pub fn get_sample_bank(
-        &mut self,
-        bank: goxlr_types::SampleBank,
-        button: goxlr_types::SampleButtons,
-    ) -> &mut Vec<Track> {
-        self.profile
-            .settings_mut()
-            .sample_button_mut(standard_to_profile_sample_button(button))
-            .get_stack_mut(standard_to_profile_sample_bank(bank))
-            .get_tracks_mut()
-    }
-
     pub fn set_sample_button_blink(&mut self, button: goxlr_types::SampleButtons, state: bool) {
         self.profile
             .settings_mut()
@@ -2047,6 +2035,30 @@ impl ProfileAdapter {
             .sample_button_mut(standard_to_profile_sample_button(button))
             .get_stack_mut(standard_to_profile_sample_bank(bank))
             .add_track(track)
+    }
+
+    pub fn set_sample_trim(
+        &mut self,
+        bank: goxlr_types::SampleBank,
+        button: goxlr_types::SampleButtons,
+        index: usize,
+        file: &str,
+        previous: [f32; 2],
+        [start, end]: [f32; 2],
+    ) -> Result<()> {
+        let track = self.profile.settings_mut()
+            .sample_button_mut(standard_to_profile_sample_button(button))
+            .get_stack_mut(standard_to_profile_sample_bank(bank))
+            .get_track_by_index_mut(index)?;
+        if track.track != file || [track.start_position, track.end_position] != previous {
+            bail!("O áudio ou o corte mudou. Volta a abrir o corte.");
+        }
+        if !(0.0 <= start && start < end && end <= 100.0) {
+            bail!("Intervalo de áudio inválido.");
+        }
+        track.start_position = start;
+        track.end_position = end;
+        Ok(())
     }
 
     pub fn set_sample_start_pct(

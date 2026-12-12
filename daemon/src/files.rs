@@ -136,9 +136,23 @@ impl FileManager {
 
     pub fn get_samples(&mut self) -> BTreeMap<String, String> {
         let base_path = self.paths.samples.clone();
-        let extensions = ["wav", "mp3", "ogg", "flac"].to_vec();
-
-        self.get_recursive_file_list(base_path, extensions)
+        let mut files = BTreeMap::new();
+        let mut pending = vec![base_path.clone()];
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = folder.read_dir() else { continue };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = entry.path();
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if kind.is_file() && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+                    ["wav", "mp3", "ogg", "flac"].iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))
+                ) && let Ok(relative) = path.strip_prefix(&base_path) {
+                    files.insert(relative.to_string_lossy().into_owned(), entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        files
     }
 
     pub fn get_icons(&mut self) -> Vec<String> {
@@ -146,32 +160,6 @@ impl FileManager {
         let extension = ["gif", "jpg", "png"].to_vec();
 
         self.get_files_from_path(path, extension, true)
-    }
-
-    fn get_recursive_file_list(
-        &self,
-        path: PathBuf,
-        extensions: Vec<&str>,
-    ) -> BTreeMap<String, String> {
-        let mut paths: Vec<PathBuf> = Vec::new();
-
-        for extension in extensions {
-            let format = format!("{}/**/*.{}", path.to_string_lossy(), extension);
-            let files = glob(format.as_str());
-            if let Ok(files) = files {
-                files.for_each(|f| paths.push(f.unwrap()));
-            }
-        }
-
-        let mut map: BTreeMap<String, String> = BTreeMap::new();
-        // Ok, we need to split stuff up..
-        for file_path in paths {
-            map.insert(
-                file_path.to_string_lossy()[path.to_string_lossy().len() + 1..].to_string(),
-                file_path.file_name().unwrap().to_string_lossy().to_string(),
-            );
-        }
-        map
     }
 
     fn get_files_from_path(
@@ -391,6 +379,15 @@ pub fn library_file_path(directory: &Path, name: &str, extension: &str) -> Resul
     Ok(path)
 }
 
+pub fn protect_active_profile(directory: &Path, active: &str, requested: &str, extension: &str) -> Result<()> {
+    let source = library_file_path(directory, active, extension)?;
+    let target = library_file_path(directory, requested, extension)?;
+    if source == target || (source.try_exists()? && target.try_exists()? && same_file::is_same_file(source, target)?) {
+        bail!("Unable to Remove Active Profile!");
+    }
+    Ok(())
+}
+
 pub fn can_create_new_file(path: PathBuf) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.exists()
@@ -403,7 +400,7 @@ pub fn can_create_new_file(path: PathBuf) -> Result<()> {
     }
 
     // Attempt to create a file in the path, throw an error if fails..
-    File::create(&path)?;
+    File::create_new(&path)?;
 
     // Remove the file again.
     fs::remove_file(&path)?;
@@ -475,6 +472,25 @@ pub fn extract_defaults(file_type: PathTypes, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod sample_path_tests {
     use super::*;
+    #[test]
+    fn library_handles_literal_folder_names_uppercase_and_missing_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("audio [set]");
+        fs::create_dir_all(root.join("voice"))?;
+        fs::write(root.join("voice/test.WAV"), b"audio")?;
+        fs::write(root.join("test.txt"), b"ignore")?;
+        let mut manager = FileManager { paths: FilePaths {
+            samples: root.clone(), icons: root.clone(), profiles: root.clone(),
+            mic_profiles: root.clone(), backups: root.clone(), presets: root.clone(),
+        }};
+        let files = manager.get_samples();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[&Path::new("voice").join("test.WAV").to_string_lossy().to_string()], "test.WAV");
+        fs::rename(&root, temp.path().join("offline"))?;
+        assert!(manager.get_samples().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn nested_samples_are_literal_and_cannot_leave_the_library() {
         let root = std::env::temp_dir().join(format!("goxlr-sample-path-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

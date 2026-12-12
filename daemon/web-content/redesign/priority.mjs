@@ -9,7 +9,7 @@ export function lifecycleEditor(key,commands,files){
   return __tr`<form data-lifecycle="${key}" class="lifecycle"><h3>${{shutdown:__tr('Ao encerrar'),sleep:__tr('Ao suspender'),wake:__tr('Ao retomar')}[key]}</h3><p class="note">As ações são executadas pela ordem apresentada.</p>${rows||__tr('<p class="empty">Sem ações automáticas.</p>')}<div class="toolbar"><button type="button" data-life-add>Adicionar ação</button><button type="submit">Guardar ações</button><button type="button" data-life-reset>Repor alterações</button></div></form>`;
 }
 export function readLifecycle(form,previous){return previous.map((cmd,i)=>{const kind=form.elements['kind-'+i].value;if(!(kind in lifecycleKinds))return cmd;if(kind.startsWith(__tr('Load'))){const profile=form.elements['profile-'+i]?.value||'';return {[kind]:kind===__tr('LoadProfileColours')?profile:[profile,Boolean(form.elements['persist-'+i]?.checked)]};}return {[kind]:[]};});}
-export function eqPath(data,ids){return ids.map(id=>({x:40+Math.log10(Math.max(20,Math.min(20000,data.frequency[id]))/20)/3*520,y:95-data.gain[id]*5})).sort((a,b)=>a.x-b.x).map((p,i)=>`${i?__tr('L'):__tr('M')} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ');}
+export {eqPath} from './equalizer.mjs';
 export function eqDefaults(ids){return Object.fromEntries(ids.map(id=>[id,id===__tr('Equalizer31Hz')?31.5:Number(id.replace(__tr('Equalizer'),'').replace(__tr('KHz'),'000').replace(__tr('Hz'),''))]));}
 export function eqGroups(ids){return ids.length===6?[ids.slice(0,2),ids.slice(2,4),ids.slice(4)]:[ids.slice(0,4),ids.slice(4,7),ids.slice(7)];}
 

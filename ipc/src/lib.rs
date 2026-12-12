@@ -135,6 +135,18 @@ pub enum DaemonCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EqCurve {
+    Mini { previous: EqualiserMini, value: EqualiserMini },
+    Full { previous: Equaliser, value: Equaliser },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EqBand {
+    Mini(MiniEqFrequencies),
+    Full(EqFrequencies),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GoXLRCommand {
     SetShutdownCommands(Vec<GoXLRCommand>),
     SetSleepCommands(Vec<GoXLRCommand>),
@@ -157,6 +169,16 @@ pub enum GoXLRCommand {
     SetSwearButtonVolume(i8),
 
     // EQ Settings
+    SetEqCurve {
+        profile: String,
+        curve: Box<EqCurve>,
+    },
+    SetEqBand {
+        profile: String,
+        band: EqBand,
+        previous: (f32, i8),
+        value: (f32, i8),
+    },
     SetEqMiniGain(MiniEqFrequencies, i8),
     SetEqMiniFreq(MiniEqFrequencies, f32),
     SetEqGain(EqFrequencies, i8),
@@ -272,6 +294,16 @@ pub enum GoXLRCommand {
     SetSamplerFunction(SampleBank, SampleButtons, SamplePlaybackMode),
     SetSamplerOrder(SampleBank, SampleButtons, SamplePlayOrder),
     AddSample(SampleBank, SampleButtons, String),
+    RecoverProfileCopy { profile: String, copy: String, microphone: bool },
+    SetSampleTrim {
+        profile: String,
+        bank: SampleBank,
+        button: SampleButtons,
+        index: usize,
+        file: String,
+        previous: [f32; 2],
+        range: [f32; 2],
+    },
     SetSampleStartPercent(SampleBank, SampleButtons, usize, f32),
     SetSampleStopPercent(SampleBank, SampleButtons, usize, f32),
     RemoveSampleByIndex(SampleBank, SampleButtons, usize),

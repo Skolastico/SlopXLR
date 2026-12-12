@@ -19,7 +19,7 @@ pub enum ParseError {
 }
 
 // Mini processes mostly the same way as the main, although has a smaller frequency set.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EqualizerMini {
     eq_90h_gain: i8,
     eq_250h_gain: i8,

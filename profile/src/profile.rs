@@ -1,4 +1,3 @@
-use std::fs;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
@@ -83,49 +82,27 @@ impl Profile {
 
     // Ok, this is better.
     pub fn save(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        let mut tmp_file_name = path.as_ref().to_path_buf();
-        tmp_file_name.set_extension("tmp");
-        if tmp_file_name.exists() {
-            debug!("Temporary file already exists? Removing.");
-            fs::remove_file(&tmp_file_name)?;
-        }
+        crate::storage::replace(path.as_ref(), |temp_file| {
+            // Create a new ZipFile at the requested location
+            let mut archive = zip::ZipWriter::new(temp_file);
 
-        debug!("Creating Temporary Save File: {:?}", tmp_file_name);
-        let temp_file = File::create(&tmp_file_name)?;
+            // Store the profile..
+            archive.start_file("profile.xml", SimpleFileOptions::default())?;
+            self.settings.write_to(&mut archive)?;
 
-        // Create a new ZipFile at the requested location
-        let mut archive = zip::ZipWriter::new(&temp_file);
-
-        // Store the profile..
-        archive.start_file("profile.xml", SimpleFileOptions::default())?;
-        self.settings.write_to(&mut archive)?;
-
-        // Write the scribbles..
-        for (i, scribble) in self.scribbles.iter().enumerate() {
-            // Only write if there's actually data stored..
-            if !self.scribbles[i].is_empty() {
-                let filename = format!("scribble{}.png", i + 1);
-                archive.start_file(filename, SimpleFileOptions::default())?;
-                archive.write_all(scribble)?;
+            // Write the scribbles..
+            for (i, scribble) in self.scribbles.iter().enumerate() {
+                // Only write if there's actually data stored..
+                if !self.scribbles[i].is_empty() {
+                    let filename = format!("scribble{}.png", i + 1);
+                    archive.start_file(filename, SimpleFileOptions::default())?;
+                    archive.write_all(scribble)?;
+                }
             }
-        }
-        archive.finish()?;
+            archive.finish()?;
 
-        // The archive has finished writing, we don't need it anymore (keeping it live prevents
-        // us from removing the temporary file).
-        temp_file.sync_all()?;
-
-        // Once complete, we simply move the file over the existing file..
-        debug!("Save Complete and synced, renaming to {:?}", path.as_ref());
-        if path.as_ref().exists() {
-            debug!("Target profile exists, removing..");
-            fs::remove_file(&path).unwrap_or_else(|e| {
-                warn!("Error Removing File: {}", e);
-            });
-        }
-        debug!("Renaming {:?} to {:?}", tmp_file_name, path.as_ref());
-        fs::rename(tmp_file_name, &path)?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn save_preset(&self, path: impl AsRef<Path>) -> Result<()> {

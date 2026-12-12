@@ -268,6 +268,11 @@ impl AttachGoXLR for TUSBAudioGoXLR {
         *local_identifier = Some(identifier);
     }
 
+    fn session_ended(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+            || self.event_thread.as_ref().is_some_and(|thread| thread.is_finished())
+    }
+
     fn is_connected(&mut self) -> bool {
         if self.stopped.load(Ordering::Relaxed) || self.handle.get_device_id_string().is_err() {
             self.trigger_disconnect();
@@ -380,7 +385,9 @@ impl ExecutableGoXLR for TUSBAudioGoXLR {
             };
         }
 
-        debug_assert!(response.len() == response_length as usize);
+        if response.len() != usize::from(response_length) {
+            bail!("Invalid USB response for {command:?}: expected {response_length} bytes, got {}", response.len());
+        }
         Ok(response)
     }
 

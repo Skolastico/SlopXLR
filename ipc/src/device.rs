@@ -180,13 +180,13 @@ pub struct Submix {
     pub ratio: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Equaliser {
     pub gain: HashMap<EqFrequencies, i8>,
     pub frequency: HashMap<EqFrequencies, f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EqualiserMini {
     pub gain: HashMap<MiniEqFrequencies, i8>,
     pub frequency: HashMap<MiniEqFrequencies, f32>,
