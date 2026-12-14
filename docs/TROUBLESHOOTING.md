@@ -14,6 +14,13 @@ Check the GoXLR's power/USB connection and the driver. Open Diagnostics and insp
 
 A reachable local service is not proof that a physical device has been detected. Hardware-specific controls require a connected device.
 
+## The Mini is connected but all four physical faders seem stuck
+
+1. Check that the header shows **Normal mode**. In **Mixer**, move a fader slowly through its displayed volume and watch the percentage. If it changes but you hear no difference, check mute and routing for that channel.
+2. If all four percentages stay fixed, save your work and pause any live audio. Disconnecting the Mini will interrupt sound.
+3. Unplug the Mini's USB cable, wait 10 seconds, then reconnect it directly to the computer. Wait for the device and profile to reappear before testing at a low volume.
+4. If the problem returns, check **Diagnostics** and note the time, whether the mute buttons still work and which percentages change. This helps distinguish missing fader input from a lost USB connection.
+
 ## An application does not appear in Applications
 
 Start it and play audio, then refresh the running-application list. Applications with no current Windows audio session may not appear. Bind the executable that actually produces audio, rather than a launcher. A program update that changes its executable path can invalidate a saved association.

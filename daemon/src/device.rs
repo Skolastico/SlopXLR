@@ -52,6 +52,10 @@ use crate::profile::{
 #[path = "device_profile_tests.rs"]
 mod profile_tests;
 
+// Windows normally signals changes immediately. A quiet notification queue
+// can also mean the driver missed an interrupt while the Mini is still online.
+const MINI_IDLE_CHECK: Duration = Duration::from_millis(400);
+
 pub struct Device<'a> {
     goxlr: Box<dyn FullGoXLRDevice>,
     hardware: HardwareStatus,
@@ -63,6 +67,7 @@ pub struct Device<'a> {
     encoder_states: EnumMap<EncoderName, i8>,
     fader_last_seen: EnumMap<FaderName, u8>,
     fader_inputs_initialized: bool,
+    next_fader_check: Instant,
     fader_pause_until: EnumMap<FaderName, PauseUntil>,
     profile: ProfileAdapter,
     mic_profile: MicProfileAdapter,
@@ -257,6 +262,7 @@ impl<'a> Device<'a> {
             encoder_states: EnumMap::default(),
             fader_last_seen: EnumMap::default(),
             fader_inputs_initialized: false,
+            next_fader_check: Instant::now() + MINI_IDLE_CHECK,
             fader_pause_until: EnumMap::default(),
             audio_handler,
             settings: settings_handle,
@@ -657,7 +663,40 @@ impl<'a> Device<'a> {
         Ok(state_updated)
     }
 
+    fn prime_mini_faders(&mut self) {
+        if !self.is_device_mini() {
+            return;
+        }
+        // Take the baseline now. The first interrupt can already be the
+        // final position of a short movement. Never apply this snapshot.
+        self.fader_inputs_initialized = false;
+        match self.goxlr.get_button_states() {
+            Ok(state) => {
+                self.fader_last_seen = EnumMap::from_array(state.volumes);
+                self.fader_inputs_initialized = true;
+            }
+            Err(error) => warn!("Mini fader baseline unavailable: {error}"),
+        }
+        self.next_fader_check = Instant::now() + MINI_IDLE_CHECK;
+    }
+
+    pub async fn check_idle_faders(&mut self) -> Result<bool> {
+        if !self.is_device_mini() || Instant::now() < self.next_fader_check {
+            return Ok(false);
+        }
+        // Read only the faders. A delayed snapshot must not trigger a button
+        // action. Back off on error, and follow movement at the worker tick rate.
+        self.next_fader_check = Instant::now() + MINI_IDLE_CHECK;
+        let volumes = self.goxlr.get_button_states()?.volumes;
+        let changed = self.update_volumes_to(volumes).await?;
+        if changed {
+            self.next_fader_check = Instant::now();
+        }
+        Ok(changed)
+    }
+
     pub async fn monitor_inputs(&mut self) -> Result<bool> {
+        self.next_fader_check = Instant::now() + MINI_IDLE_CHECK;
         let state = self.goxlr.get_button_states()?;
         let mut changed = self.update_volumes_to(state.volumes).await?;
         let result = self.update_encoders_to(state.encoders).await?;
@@ -1063,7 +1102,7 @@ impl<'a> Device<'a> {
             }
             self.application_control.hardware_faders = None;
             // Re-establish the Mini baseline after restoring its firmware latch.
-            self.fader_inputs_initialized = false;
+            self.prime_mini_faders();
         }
         self.application_control.status = ApplicationModeStatus::default();
         self.application_control.pending_volume = Default::default();
@@ -4679,6 +4718,7 @@ impl<'a> Device<'a> {
 
         debug!("Applying Voice FX");
         self.apply_voice_fx()?;
+        self.prime_mini_faders();
 
         // Resolve files at playback. A temporarily missing library must not change the profile.
         Ok(())

@@ -182,6 +182,11 @@ impl ExecutableGoXLR for SimulatedDevice {
             bail!("Simulated USB failure after partial application");
         }
         state.requests.push((command, body.to_vec()));
+        if command == Command::GetButtonStates {
+            let mut reply = vec![0; 8]; // button mask and encoders
+            reply.extend(state.read_volumes());
+            return Ok(reply);
+        }
         if command == Command::SetChannelVolume(ChannelName::Music) {
             state.music_volume = body[0];
         }
@@ -475,6 +480,47 @@ async fn profile_changes_commit_or_recover_after_partial_usb_application() -> Re
     Ok(())
 }
 
+async fn check_mini_fader_recovery(
+    device: &mut Device<'_>,
+    usb: &Arc<Mutex<SimulatedUsb>>,
+) -> Result<()> {
+    // The first event after startup may be a single, completed movement.
+    assert!(device.fader_inputs_initialized);
+    let writes = usb.lock().unwrap().volume_writes;
+    for (fader, value) in FaderName::iter().zip([33, 54, 75, 96]) {
+        let channel = device.profile.get_fader_assignment(fader);
+        let initial = device.profile.get_channel_volume(channel);
+        let target = if initial == value { value + 1 } else { value };
+        usb.lock().unwrap().channel_volumes[channel] = target;
+        if fader == FaderName::A {
+            assert!(device.monitor_inputs().await?);
+        } else {
+            // No interrupt: the next idle check must recover the position.
+            device.next_fader_check = Instant::now();
+            assert!(device.check_idle_faders().await?);
+        }
+        assert_eq!(device.profile.get_channel_volume(channel), target);
+        device.next_fader_check = Instant::now();
+        assert!(!device.check_idle_faders().await?);
+        let requests = usb.lock().unwrap().requests.len();
+        assert!(!device.check_idle_faders().await?);
+        assert_eq!(usb.lock().unwrap().requests.len(), requests);
+    }
+    assert_eq!(usb.lock().unwrap().volume_writes, writes, "no volume feedback");
+
+    // A stationary physical position must not overwrite a restored profile.
+    let channel = device.profile.get_fader_assignment(FaderName::A);
+    device.profile.set_channel_volume(channel, 130)?;
+    usb.lock().unwrap().channel_volumes[channel] = 37;
+    device.prime_mini_faders();
+    assert!(!device.monitor_inputs().await?);
+    assert_eq!(device.profile.get_channel_volume(channel), 130);
+    usb.lock().unwrap().channel_volumes[channel] = 42;
+    assert!(device.monitor_inputs().await?);
+    assert_eq!(device.profile.get_channel_volume(channel), 42);
+    Ok(())
+}
+
 #[tokio::test]
 async fn physical_channel_mute_is_immediate_and_application_faders_are_isolated() -> Result<()> {
     let directory = std::env::temp_dir().join(format!("goxlr-mute-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
@@ -513,14 +559,7 @@ async fn physical_channel_mute_is_immediate_and_application_faders_are_isolated(
             )
             .await?;
 
-    // A restart restores the saved volume; stationary Mini faders must not
-    // replace it until a subsequent hardware reading actually changes.
-    device.profile.set_channel_volume(ChannelName::Mic, 130)?;
-    assert!(!device.update_volumes_to([37, 0, 0, 0]).await?);
-    assert_eq!(device.profile.get_channel_volume(ChannelName::Mic), 130);
-    assert!(!device.update_volumes_to([37, 0, 0, 0]).await?);
-    assert!(device.update_volumes_to([42, 0, 0, 0]).await?);
-    assert_eq!(device.profile.get_channel_volume(ChannelName::Mic), 42);
+    check_mini_fader_recovery(&mut device, &usb).await?;
 
     let button: EnumSet<Buttons> = Buttons::Fader1Mute.into();
     let empty = EnumSet::new();

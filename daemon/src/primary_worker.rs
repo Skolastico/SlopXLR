@@ -142,6 +142,7 @@ pub async fn spawn_usb_handler(
 
     let mut published = serde_json::to_value(&daemon_status).ok();
     let mut shutdown_triggered = false;
+    let mut sleeping = false;
     let _ = ready_tx.send(());
 
     loop {
@@ -267,6 +268,21 @@ pub async fn spawn_usb_handler(
                     if device.usb_session_ended() {
                         continue;
                     }
+                    // The Windows driver uses interrupts. Other platforms
+                    // already have their own input polling loop.
+                    if cfg!(windows) && !sleeping && !shutdown_triggered
+                        && !devices_firmware.contains_key(device.serial())
+                    {
+                        match device.check_idle_faders().await {
+                            Ok(changed) => change_found |= changed,
+                            Err(error) => {
+                                warn!("Mini fader check failed: {error}");
+                                if device.usb_session_ended() {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     let updated = device.update_state().await;
 
                     if let Ok(result) = updated {
@@ -319,6 +335,7 @@ pub async fn spawn_usb_handler(
                         let _ = global_tx.send(EventTriggers::DevicesStopped).await;
                     },
                     DeviceStateChange::Sleep(sender) => {
+                        sleeping = true;
                         debug!("Received Sleep Notification");
                         for device in devices.values_mut() {
                             device.sleep().await;
@@ -326,6 +343,7 @@ pub async fn spawn_usb_handler(
                         let _ = sender.send(());
                     },
                     DeviceStateChange::Wake(sender) => {
+                        sleeping = false;
                         debug!("Received Wake Notification");
                         for device in devices.values_mut() {
                             device.wake().await;
